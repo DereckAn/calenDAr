@@ -28,8 +28,30 @@
   </header>
 
   <section class="slot now-next">
-    <div><h2>Now</h2><p class="empty">Free time</p></div>
-    <div><h2>Next</h2><p class="empty">Nothing scheduled</p></div>
+    <div>
+      <h2>Now</h2>
+      {% if let Some(n) = now %}
+      <p class="big">{{ n.title }}</p>
+      <p class="meta"><span data-until="{{ n.end }}"></span> left · until {{ n.end_hhmm }}</p>
+      <div class="progress"><div class="progress-bar" data-from="{{ n.start }}" data-to="{{ n.end }}"></div></div>
+      {% else %}
+      <p class="big">Free time</p>
+      {% if let Some(x) = next %}
+      <p class="meta"><span data-until="{{ x.start }}"></span> until {{ x.start_hhmm }}</p>
+      {% else %}
+      <p class="meta">for the rest of the day</p>
+      {% endif %}
+      {% endif %}
+    </div>
+    <div>
+      <h2>Next</h2>
+      {% if let Some(x) = next %}
+      <p class="big">{{ x.title }}</p>
+      <p class="meta">{{ x.start_hhmm }} · in <span data-until="{{ x.start }}"></span></p>
+      {% else %}
+      <p class="big empty">Nothing else today</p>
+      {% endif %}
+    </div>
   </section>
   <section class="slot tasks"><h2>Tasks</h2><p class="empty">No tasks yet</p></section>
   <section class="slot projects"><h2>Projects</h2><p class="empty">No projects yet</p></section>
@@ -52,6 +74,36 @@
       const line = $("now-line");
       line.hidden = minute < start || minute > end;
       line.style.top = ((minute - start) / (end - start)) * 100 + "%";
+      countdowns(now.getTime());
+    }
+
+    // "1 h 20 min", rounded up so it never says 0 while time is left.
+    function span(ms) {
+      const min = Math.ceil(ms / 60000);
+      if (min < 60) return min + " min";
+      const h = Math.floor(min / 60), m = min % 60;
+      return m ? h + " h " + m + " min" : h + " h";
+    }
+
+    // Countdowns and the progress bar. When a countdown reaches zero the server
+    // must pick a new now/next, so reload (only after seeing it count down, to
+    // never loop if the clocks disagree). #20 replaces the reload with htmx.
+    function countdowns(t) {
+      for (const el of document.querySelectorAll("[data-until]")) {
+        const ms = Number(el.dataset.until) * 1000 - t;
+        if (ms > 0) {
+          el.dataset.seen = "1";
+          el.textContent = span(ms);
+        } else if (el.dataset.seen) {
+          location.reload();
+          return;
+        }
+      }
+      for (const bar of document.querySelectorAll("[data-from]")) {
+        const from = Number(bar.dataset.from) * 1000;
+        const to = Number(bar.dataset.to) * 1000;
+        bar.style.width = Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100)) + "%";
+      }
     }
 
     tick();

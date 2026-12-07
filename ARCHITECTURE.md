@@ -251,6 +251,8 @@ Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 **TV refresh.** Kiosk loads `/tv` → every 30 s htmx requests `/tv/panels` (clock, timeline, now/next, tasks, projects, doing now, study card) and swaps it in. If a request fails, the old panels stay and a "stale since hh:mm" badge appears. Full reload nightly.
 
+**Now / Next.** The server picks, among today's timed items: *now* = the running one that ends soonest (running = from start up to, not including, end); *next* = the earliest one starting later (`now_next` in `src/tv.rs`, tested with a fake clock). The page counts down to those timestamps every second, with a progress bar for *now*, and shows free time until the next item. When a countdown hits zero it reloads so the server picks again; #20 replaces the reload with an htmx panel refresh. Today the items are calendar events; scheduled tasks and routine blocks join them in M2.
+
 **Calendar sync.** At startup and every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events (RRULE, EXDATE, moved/cancelled occurrences via RECURRENCE-ID) for yesterday through tomorrow → replace that feed's rows in `EVENT` in one transaction. A failed fetch keeps the old rows. Unknown time zones (e.g. Outlook's Windows names) and floating times are read as the laptop's local time. Feed URLs are secrets: never logged. The TV page draws today's rows; it picks up new ones when it refreshes (#20).
 
 **Routine block.** Today's blocks come from `ROUTINE_BLOCK` for this weekday and are drawn on the timeline beside calendar events → I tap Start on the phone (opens a `TIME_ENTRY`) → TV shows it as "doing now" with a timer → I stop it, or its time ends → the phone asks "What did you do / learn?" → `DAILY_NOTE`.

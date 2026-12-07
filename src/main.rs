@@ -101,7 +101,7 @@ async fn page(t: impl Template) -> Response {
 
 async fn tv_page(State(s): State<AppState>) -> Response {
     match calendar::today(&s.pool).await {
-        Ok(events) => page(TvPage::new(s.day, &events)).await,
+        Ok(events) => page(TvPage::new(s.day, &events, chrono::Utc::now().timestamp())).await,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
