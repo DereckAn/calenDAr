@@ -23,6 +23,21 @@ body {
 main { padding: 1.5rem; }
 p { color: var(--muted); }
 
+/* Phone / laptop pages */
+button, input {
+  font: inherit;
+  color: inherit;
+  padding: 0.6em 0.9em;
+  border-radius: 0.5rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+button { cursor: pointer; }
+.login { max-width: 22rem; margin: 15vh auto 0; }
+.login form { display: grid; gap: 0.75rem; }
+.login input { font-size: 1.5rem; letter-spacing: 0.3em; text-align: center; }
+.login .error { color: #ff6b6b; margin: 0; }
+
 /* ---------- TV: 10-foot UI ----------
    Sizes are in vh so 1080p and 720p look the same on the TV.
    1em = 3vh = 32px at 1080p; nothing is smaller than 1em. */

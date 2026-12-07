@@ -72,7 +72,8 @@ flowchart LR
 |---|---|
 | **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; the same script fetches `/tv/panels` every 30 s and swaps each panel by `id`. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
 | **/admin** | Phone and laptop pages behind a PIN. Edit tasks, projects, routine, topics, cards. Plan views for the day, week and month, with "Plan my day / week / month" (Claude suggests, I accept). Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
-| **/api** | Write routes for the phone (admin cookie required) and `/api/health`. |
+| **/login, /logout** | PIN form → signed session cookie (30 days); logout clears it (#22). |
+| **/api** | `/api/health` (checks the DB). Data-changing routes live under `/admin` behind the PIN. |
 | **Sync task** | Background tokio task. Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
 | **Review task** | At `DAY_REVIEW_AT` builds the day's stats and asks Claude for the end-of-day review. Stored in `DAILY_REVIEW`. |
 | **SQLite** | Single file database on the laptop. Backed up nightly (#16). |
@@ -108,7 +109,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/tasks.rs` has the task model and today's tasks query (used by the TV and admin from #23 / #24). `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/tasks.rs` has the task model and today's tasks query (used by the TV and admin from #23 / #24). `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -118,7 +119,8 @@ src/
   main.rs            # config, migrations, start server + background tasks
   db.rs              # sqlx pool + queries
   tv.rs              # /tv page, timeline range; /tv/panels later
-  routes/admin.rs    # phone pages + write routes (PIN cookie)
+  routes/admin.rs    # phone pages + write routes (behind auth.rs)
+  auth.rs            # PIN login, session cookie, /admin guard
   calendar.rs        # ICS fetch, parse + expand, store, today's events
   routine.rs         # today's blocks from the weekly routine
   srs.rs             # rs-fsrs wrapper, due queue
@@ -284,8 +286,8 @@ All settings come from environment variables (`/etc/calendar.env` on the laptop,
 | `TZ` | `America/Mexico_City` | everything time-related |
 | `CALENDAR_ICS_URLS` | `https://…/basic.ics,https://…` | calendar sync |
 | `DAY_START` / `DAY_END` | `06:00` / `23:00` | timeline range |
-| `ADMIN_PIN` | — | `/admin` login |
-| `SESSION_SECRET` | — | signing the admin cookie |
+| `ADMIN_PIN` | — | `/admin` login; empty = admin off; at least 4 characters |
+| `SESSION_SECRET` | — | signs the admin cookie; at least 32 characters (`openssl rand -hex 32`); the server won't start with a shorter one; changing it logs everyone out |
 | `ANTHROPIC_API_KEY` | — | AI planner, card generation, day review (server only) |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | AI planner, card generation, day review |
 | `DAY_REVIEW_AT` | `22:00` | end-of-day review |
@@ -309,7 +311,7 @@ The ESP32's Wi-Fi credentials and token live in a config file in `firmware/` tha
 - **Deploy:** `./scripts/deploy.sh` → download the latest main binary → copy over Tailscale → back up the DB → swap the binary → restart. The previous binary stays for rollback.
 - **Backups:** nightly `sqlite3 .backup`, keep 14, copy off the laptop (#16). Restore steps go here once written.
 - **Laptop care:** lid-closed operation, battery replaced, fan kept clean.
-- **Security:** the laptop is only reachable on the LAN and Tailscale. `/tv` is read-only, everything else needs the PIN cookie.
+- **Security:** the laptop is only reachable on the LAN and Tailscale. `/tv`, `/tv/panels` and `/api/health` are read-only and open; everything under `/admin` needs the PIN session: pages redirect to `/login`, anything else gets 401. The cookie is HttpOnly and SameSite=Strict (no cross-site posts). 5 wrong PINs in 15 min lock the login for the rest of that window.
 
 ---
 
@@ -335,6 +337,8 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | Admin login: one PIN, stateless HMAC-signed cookie (expiry + signature), HttpOnly + SameSite=Strict, not `Secure` | One user; nothing to store server-side; plain HTTP on LAN/Tailscale (Tailscale encrypts), so `Secure` would block the cookie | #22 |
+| 2026-12-06 | Wrong-PIN limit is global (5 per 15 min), not per IP | Single user on a private network; someone guessing can only lock me out for 15 min. Per-IP if that ever matters | #22 |
 | 2026-12-06 | Data rules live in the database: CHECKs plus partial unique indexes for "one task doing" and "one running time entry" | Holds no matter which page or job writes; a bug can't create two "doing now" | #21 |
 | 2026-12-06 | No htmx (supersedes the htmx part of the #42 stack row): the TV refreshes with `fetch()` + swap by `id` | The only job was one polled swap, ~10 lines of plain JS; no library to vendor or update. Revisit for the phone forms (#23) if they need it | #20 |
 | 2026-12-06 | AI planning suggests, I decide: every suggestion is a draft I accept, edit or reject; the server checks suggestions before showing them | My schedule stays mine; a bad suggestion can't silently overwrite the day | #55 |
