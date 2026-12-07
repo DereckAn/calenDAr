@@ -163,6 +163,33 @@ p { color: var(--muted); }
   gap: 2vw;
 }
 
+.now-next > div { min-width: 0; }
+
+.tv .big {
+  font-size: 1.5em;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv .big.empty { color: var(--muted); }
+.tv .meta { font-size: 1em; margin-top: 0.2em; }
+
+.progress {
+  height: 1vh;
+  margin-top: 0.6em;
+  border-radius: 0.5vh;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.progress-bar {
+  width: 0;
+  height: 100%;
+  background: var(--event-edge);
+}
+
 .tasks { grid-area: tasks; }
 .projects { grid-area: projects; }
 .study { grid-area: study; }

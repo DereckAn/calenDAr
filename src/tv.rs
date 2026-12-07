@@ -132,17 +132,61 @@ pub struct TvPage {
     pub hours: Vec<HourMark>,
     pub all_day: Vec<String>,
     pub events: Vec<EventBox>,
+    pub now: Option<Slot>,
+    pub next: Option<Slot>,
+}
+
+/// An item in the Now / Next panel. `start` / `end` are Unix seconds, for the
+/// page's countdown script.
+#[derive(Debug, PartialEq)]
+pub struct Slot {
+    pub title: String,
+    pub start: i64,
+    pub end: i64,
+    pub start_hhmm: String,
+    pub end_hhmm: String,
+}
+
+impl Slot {
+    fn from(e: &Event) -> Self {
+        Self {
+            title: e.title.clone(),
+            start: e.start,
+            end: e.end,
+            start_hhmm: hhmm(e.start),
+            end_hhmm: hhmm(e.end),
+        }
+    }
+}
+
+/// What's on at `now` and what comes next, among timed events.
+/// Now: of the running events, the one that ends soonest (the page reloads
+/// when it ends and the next running one takes over). Next: the earliest one
+/// starting after `now`. An event is running from `start` up to, not including, `end`.
+pub fn now_next(events: &[Event], now: i64) -> (Option<&Event>, Option<&Event>) {
+    let timed = || events.iter().filter(|e| !e.all_day);
+    let current = timed()
+        .filter(|e| e.start <= now && now < e.end)
+        .min_by_key(|e| (e.end, e.start));
+    let next = timed()
+        .filter(|e| e.start > now)
+        .min_by_key(|e| (e.start, e.end));
+    (current, next)
+}
+
+/// Unix seconds -> "HH:MM" in the laptop's time zone.
+fn hhmm(ts: i64) -> String {
+    Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
 impl TvPage {
-    pub fn new(day: DayRange, events: &[Event]) -> Self {
+    /// `now` in Unix seconds.
+    pub fn new(day: DayRange, events: &[Event], now: i64) -> Self {
         let (midnight, _) = today_bounds();
-        let hhmm = |ts: i64| {
-            Local
-                .timestamp_opt(ts, 0)
-                .single()
-                .map_or_else(String::new, |t| t.format("%H:%M").to_string())
-        };
+        let (current, next) = now_next(events, now);
         // ponytail: minutes = seconds since midnight / 60, off by an hour on DST
         // switch days (Mexico has none); use wall-clock times if that matters.
         let timed: Vec<_> = events
@@ -167,6 +211,8 @@ impl TvPage {
                 .map(|e| e.title.clone())
                 .collect(),
             events: layout(day, &timed),
+            now: current.map(Slot::from),
+            next: next.map(Slot::from),
         }
     }
 }
@@ -270,5 +316,56 @@ mod tests {
                 ("alone", 0.0, 100.0)
             ]
         );
+    }
+
+    #[test]
+    fn now_next_at_event_boundaries() {
+        // Fake clock: minutes after an arbitrary midnight.
+        let t = |min: i64| 1_000_000 + min * 60;
+        let e = |title: &str, s: i64, en: i64, all_day: bool| Event {
+            uid: title.into(),
+            title: title.into(),
+            start: t(s),
+            end: t(en),
+            all_day,
+        };
+        let events = [
+            e("A", 600, 660, false), // 10:00-11:00
+            e("B", 630, 645, false), // 10:30-10:45, inside A
+            e("D", 720, 720, false), // 12:00, zero length
+            e("C", 780, 840, false), // 13:00-14:00
+            e("Holiday", 0, 1440, true),
+        ];
+        let at = |min| {
+            let (now, next) = now_next(&events, t(min));
+            (
+                now.map(|e| e.title.as_str()),
+                next.map(|e| e.title.as_str()),
+            )
+        };
+        assert_eq!(
+            at(540),
+            (None, Some("A")),
+            "09:00 free; all-day is never 'now'"
+        );
+        assert_eq!(at(600), (Some("A"), Some("B")), "10:00 A starts");
+        assert_eq!(
+            at(630),
+            (Some("B"), Some("D")),
+            "10:30 B ends sooner, so it's 'now'"
+        );
+        assert_eq!(
+            at(645),
+            (Some("A"), Some("D")),
+            "10:45 B is over, back to A"
+        );
+        assert_eq!(at(660), (None, Some("D")), "11:00 A is over");
+        assert_eq!(
+            at(720),
+            (None, Some("C")),
+            "12:00 zero-length D is never 'now'"
+        );
+        assert_eq!(at(839), (Some("C"), None), "13:59 last event, nothing next");
+        assert_eq!(at(840), (None, None), "14:00 done for the day");
     }
 }
