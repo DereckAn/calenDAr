@@ -108,7 +108,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `migrations/0001_events.sql` creates the `events` cache; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/tasks.rs` has the task model and today's tasks query (used by the TV and admin from #23 / #24). `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -139,7 +139,9 @@ data/                # SQLite file + backups (gitignored)
 
 ---
 
-## 5. Data model (planned)
+## 5. Data model
+
+Built so far: `EVENT` (#18), `PROJECT`, `TASK`, `TIME_ENTRY` (#21). The rest is planned. Times are Unix seconds (`int`); dates are local `YYYY-MM-DD` text.
 
 ```mermaid
 erDiagram
@@ -182,18 +184,21 @@ erDiagram
     text name
     text color
     text status
+    int created_at
   }
   TASK {
     int id
     int project_id
     text title
-    date due_date
-    datetime scheduled_start
+    text notes
+    text due_date
+    int scheduled_start
     int duration_min
     text horizon
-    date horizon_date
+    text horizon_date
     text status
-    datetime done_at
+    int done_at
+    int created_at
   }
   TIME_ENTRY {
     int id
@@ -233,7 +238,8 @@ erDiagram
   }
 ```
 
-- `TASK.status`: `todo` | `doing` | `done`.
+- `TASK.status`: `todo` | `doing` | `done`. The database enforces: `done` ⇔ `done_at` is set; `someday` ⇔ no `horizon_date`; at most one task `doing`; at most one running `TIME_ENTRY` (partial unique indexes). Deleting a task deletes its time entries.
+- **Today's tasks** (`tasks::today`): open tasks planned for that day or carried over from earlier days, open tasks due that day or earlier, tasks scheduled within the day (appointments, done or not) and tasks finished that day. Scheduled ones first by time, then by deadline. `Task::is_overdue` marks carried-over and past-deadline ones.
 - `TASK.horizon`: `today` | `week` | `month` | `someday`; `horizon_date` is that day, or the week's / month's first day. `duration_min` is the estimate, and the length once scheduled.
 - One-off appointments ("Dentist 16:00") are tasks with a `scheduled_start`: no separate table for my own events.
 - "Doing now" = the one `TIME_ENTRY` with no `ended_at`. It belongs to a task **or** a routine block (exactly one of `task_id` / `block_id`).
@@ -243,7 +249,7 @@ erDiagram
 - `EVENT` is a cache of the ICS feeds (#18), one row per occurrence. `calendar` is the feed's position in `CALENDAR_ICS_URLS`; `start_at` / `end_at` are Unix seconds; all-day events run from local midnight to local midnight. Rebuilt on each sync, never edited by hand.
 - `CARD.fsrs_state` holds the FSRS fields (stability, difficulty, reps, lapses, state).
 
-Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
+Still to come: #36 (routine and review, adds `block_id` to `TIME_ENTRY`) and #26 (study).
 
 ---
 
@@ -329,6 +335,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | Data rules live in the database: CHECKs plus partial unique indexes for "one task doing" and "one running time entry" | Holds no matter which page or job writes; a bug can't create two "doing now" | #21 |
 | 2026-12-06 | No htmx (supersedes the htmx part of the #42 stack row): the TV refreshes with `fetch()` + swap by `id` | The only job was one polled swap, ~10 lines of plain JS; no library to vendor or update. Revisit for the phone forms (#23) if they need it | #20 |
 | 2026-12-06 | AI planning suggests, I decide: every suggestion is a draft I accept, edit or reject; the server checks suggestions before showing them | My schedule stays mine; a bad suggestion can't silently overwrite the day | #55 |
 | 2026-12-06 | One-off appointments are tasks with a time, not a separate events table | One concept to edit and plan; the TV draws scheduled tasks on the timeline | #55 |
