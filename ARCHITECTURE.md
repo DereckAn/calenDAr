@@ -277,7 +277,7 @@ Still to come: #36 (routine and review, adds `block_id` to `TIME_ENTRY`) and #26
 
 ## 7. Configuration
 
-All settings come from environment variables (`/etc/calendar.env` on the laptop, `.env.example` in the repo).
+All settings come from environment variables: `/etc/calendar.env` on the laptop (systemd `EnvironmentFile`), `.env` for local runs (loaded at startup when it exists; variables already set win), and `.env.example` in the repo lists them all.
 
 | Variable | Example | Used by |
 |---|---|---|

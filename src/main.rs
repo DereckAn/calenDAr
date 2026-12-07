@@ -34,6 +34,13 @@ fn env_or(key: &str, default: &str) -> String {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Local runs: read .env if there is one. Variables already set win, so
+    // the laptop's systemd EnvironmentFile is never overridden.
+    match dotenvy::dotenv() {
+        Ok(path) => println!("loaded {}", path.display()),
+        Err(e) if e.not_found() => {}
+        Err(e) => return Err(format!(".env: {e}").into()),
+    }
     let addr = env_or("LISTEN_ADDR", "0.0.0.0:8080");
     let day = DayRange::parse(&env_or("DAY_START", "06:00"), &env_or("DAY_END", "23:00"))?;
     let pool = connect(&env_or("DATABASE_URL", "sqlite://data/calendar.db")).await?;
