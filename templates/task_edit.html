@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · {{ title }}{% endblock %}
+{% block body_class %}admin{% endblock %}
+{% block content %}
+<main class="admin-main">
+  <header class="admin-top">
+    <a href="/admin" class="quiet">← Tasks</a>
+  </header>
+
+  <form class="edit" method="post" action="/admin/tasks/{{ id }}">
+    <label>Title <input name="title" value="{{ title }}" required maxlength="200"></label>
+
+    <label>When
+      <select name="horizon">
+        {% for (value, label) in horizons %}
+        <option value="{{ value }}"{% if *value == horizon.as_str() %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Day, week or month of <input type="date" name="horizon_date" value="{{ horizon_date }}"></label>
+
+    <label>Time <small>(puts it on the TV timeline that day)</small>
+      <input type="datetime-local" name="scheduled" value="{{ scheduled }}">
+    </label>
+    <label>Duration / estimate, minutes <input type="number" name="duration" value="{{ duration }}" min="1" max="1440" inputmode="numeric"></label>
+    <label>Deadline <input type="date" name="due_date" value="{{ due_date }}"></label>
+
+    <label>Project
+      <input name="project" value="{{ project }}" list="projects" maxlength="80" autocomplete="off">
+      <datalist id="projects">{% for p in projects %}<option value="{{ p }}">{% endfor %}</datalist>
+    </label>
+
+    <label>Notes <textarea name="notes" rows="4">{{ notes }}</textarea></label>
+
+    <button type="submit" class="primary">Save</button>
+  </form>
+
+  <div class="edit-actions">
+    <form method="post" action="/admin/tasks/{{ id }}/toggle">
+      <button type="submit">{% if done %}Mark not done{% else %}Mark done{% endif %}</button>
+    </form>
+    <form method="post" action="/admin/tasks/{{ id }}/delete" onsubmit="return confirm('Delete this task?')">
+      <button type="submit" class="danger">Delete</button>
+    </form>
+  </div>
+</main>
+{% endblock %}

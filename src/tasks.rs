@@ -1,15 +1,26 @@
-//! Tasks and projects (#21). Creating and editing them comes with the admin pages (#23).
+//! Tasks and projects (#21), edited from the admin pages (#23).
 
-use chrono::{Days, NaiveDate};
-use sqlx::SqlitePool;
+use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::calendar::local_midnight;
+
+/// Horizon values with their labels, in picker order (Today is the default).
+pub const HORIZONS: [(&str, &str); 4] = [
+    ("today", "Today"),
+    ("week", "This week"),
+    ("month", "This month"),
+    ("someday", "Someday"),
+];
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Task {
     pub id: i64,
     pub project_id: Option<i64>,
+    /// Project name, joined in.
+    pub project: Option<String>,
     pub title: String,
+    pub notes: String,
     pub due_date: Option<String>,
     pub scheduled_start: Option<i64>,
     pub duration_min: Option<i64>,
@@ -29,6 +40,42 @@ impl Task {
     }
 }
 
+/// Changes from the edit form, already validated (see `admin::parse_edit`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub title: String,
+    pub notes: String,
+    pub project: Option<String>,
+    pub due_date: Option<NaiveDate>,
+    pub scheduled_start: Option<i64>,
+    pub duration_min: Option<i64>,
+    pub horizon: String,
+    pub horizon_date: Option<NaiveDate>,
+}
+
+const SELECT: &str = "SELECT t.id, t.project_id, p.name AS project, t.title, t.notes, t.due_date,
+        t.scheduled_start, t.duration_min, t.horizon, t.horizon_date, t.status, t.done_at
+    FROM tasks t LEFT JOIN projects p ON p.id = t.project_id";
+
+fn ymd(d: NaiveDate) -> String {
+    d.format("%Y-%m-%d").to_string()
+}
+
+pub fn week_start(d: NaiveDate) -> NaiveDate {
+    d - Days::new(d.weekday().num_days_from_monday().into())
+}
+
+/// The date a horizon belongs to: the day, the week's Monday, the month's
+/// first day, or none for someday.
+pub fn horizon_date(horizon: &str, d: NaiveDate) -> Option<NaiveDate> {
+    match horizon {
+        "today" => Some(d),
+        "week" => Some(week_start(d)),
+        "month" => d.with_day(1),
+        _ => None,
+    }
+}
+
 /// Everything that belongs on `date`:
 /// - open tasks planned for that day, or for an earlier day and not done (carried over),
 /// - open tasks due that day or earlier,
@@ -37,24 +84,173 @@ impl Task {
 ///
 /// Scheduled ones first, by time; then by deadline and id.
 pub async fn today(pool: &SqlitePool, date: NaiveDate) -> sqlx::Result<Vec<Task>> {
-    let day = date.format("%Y-%m-%d").to_string();
     let start = local_midnight(date).timestamp();
     let end = local_midnight(date + Days::new(1)).timestamp();
-    sqlx::query_as::<_, Task>(
-        "SELECT id, project_id, title, due_date, scheduled_start, duration_min,
-                horizon, horizon_date, status, done_at
-         FROM tasks
-         WHERE (status != 'done' AND horizon = 'today' AND horizon_date <= ?1)
-            OR (status != 'done' AND due_date <= ?1)
-            OR (scheduled_start >= ?2 AND scheduled_start < ?3)
-            OR (done_at >= ?2 AND done_at < ?3)
-         ORDER BY scheduled_start IS NULL, scheduled_start, due_date IS NULL, due_date, id",
-    )
-    .bind(&day)
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE (t.status != 'done' AND t.horizon = 'today' AND t.horizon_date <= ?1)
+            OR (t.status != 'done' AND t.due_date <= ?1)
+            OR (t.scheduled_start >= ?2 AND t.scheduled_start < ?3)
+            OR (t.done_at >= ?2 AND t.done_at < ?3)
+         ORDER BY t.scheduled_start IS NULL, t.scheduled_start, t.due_date IS NULL, t.due_date, t.id"
+    )))
+    .bind(ymd(date))
     .bind(start)
     .bind(end)
     .fetch_all(pool)
     .await
+}
+
+/// Open tasks planned for a day after `date`, soonest first.
+pub async fn upcoming(pool: &SqlitePool, date: NaiveDate) -> sqlx::Result<Vec<Task>> {
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.status != 'done' AND t.horizon = 'today' AND t.horizon_date > ?1
+           AND (t.due_date IS NULL OR t.due_date > ?1)
+         ORDER BY t.horizon_date, t.scheduled_start IS NULL, t.scheduled_start, t.id"
+    )))
+    .bind(ymd(date))
+    .fetch_all(pool)
+    .await
+}
+
+/// Open tasks with a week, month or someday horizon (not already in `today`
+/// because of their deadline).
+pub async fn open_in(pool: &SqlitePool, horizon: &str, date: NaiveDate) -> sqlx::Result<Vec<Task>> {
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.status != 'done' AND t.horizon = ?1 AND (t.due_date IS NULL OR t.due_date > ?2)
+         ORDER BY t.horizon_date, t.due_date IS NULL, t.due_date, t.id"
+    )))
+    .bind(horizon)
+    .bind(ymd(date))
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn get(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Task>> {
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!("{SELECT} WHERE t.id = ?")))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn project_names(pool: &SqlitePool) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT name FROM projects WHERE status != 'done' ORDER BY name")
+        .fetch_all(pool)
+        .await
+}
+
+/// Quick add: a title and a horizon picked on `date`.
+pub async fn create(
+    pool: &SqlitePool,
+    title: &str,
+    horizon: &str,
+    date: NaiveDate,
+    now: i64,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO tasks (title, horizon, horizon_date, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+    )
+    .bind(title)
+    .bind(horizon)
+    .bind(horizon_date(horizon, date).map(ymd))
+    .bind(now)
+    .fetch_one(pool)
+    .await
+}
+
+/// Finds a project by name (case-insensitive) or creates it.
+async fn project_id(tx: &mut Transaction<'_, Sqlite>, name: &str, now: i64) -> sqlx::Result<i64> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM projects WHERE name = ? COLLATE NOCASE")
+            .bind(name)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match found {
+        Some(id) => Ok(id),
+        None => {
+            sqlx::query_scalar("INSERT INTO projects (name, created_at) VALUES (?, ?) RETURNING id")
+                .bind(name)
+                .bind(now)
+                .fetch_one(&mut **tx)
+                .await
+        }
+    }
+}
+
+/// Saves the edit form. A task with a time belongs to that day, so
+/// scheduling it sets the horizon to that day; otherwise the horizon date is
+/// snapped to its day / week / month (`today` when missing).
+pub async fn update(
+    pool: &SqlitePool,
+    id: i64,
+    e: &Edit,
+    today: NaiveDate,
+    now: i64,
+) -> sqlx::Result<bool> {
+    let (horizon, date) = match e.scheduled_start {
+        Some(ts) => {
+            let day = Local
+                .timestamp_opt(ts, 0)
+                .single()
+                .map_or(today, |t| t.date_naive());
+            ("today", Some(day))
+        }
+        None => (
+            e.horizon.as_str(),
+            horizon_date(&e.horizon, e.horizon_date.unwrap_or(today)),
+        ),
+    };
+    let mut tx = pool.begin().await?;
+    let project = match &e.project {
+        Some(name) => Some(project_id(&mut tx, name, now).await?),
+        None => None,
+    };
+    let changed = sqlx::query(
+        "UPDATE tasks SET title = ?, notes = ?, project_id = ?, due_date = ?, scheduled_start = ?,
+                duration_min = ?, horizon = ?, horizon_date = ?
+         WHERE id = ?",
+    )
+    .bind(&e.title)
+    .bind(&e.notes)
+    .bind(project)
+    .bind(e.due_date.map(ymd))
+    .bind(e.scheduled_start)
+    .bind(e.duration_min)
+    .bind(horizon)
+    .bind(date.map(ymd))
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed == 1)
+}
+
+/// Done <-> not done. (SQLite evaluates every SET expression with the old row.)
+pub async fn toggle_done(pool: &SqlitePool, id: i64, now: i64) -> sqlx::Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE tasks SET
+            status  = CASE WHEN status = 'done' THEN 'todo' ELSE 'done' END,
+            done_at = CASE WHEN status = 'done' THEN NULL ELSE ? END
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(changed == 1)
+}
+
+pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
+    let gone = sqlx::query("DELETE FROM tasks WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(gone == 1)
 }
 
 #[cfg(test)]
@@ -243,5 +439,89 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0, "entries go with their task");
+    }
+
+    #[test]
+    fn horizon_dates_snap_to_day_week_month() {
+        let wed = date("2026-03-11");
+        assert_eq!(horizon_date("today", wed), Some(wed));
+        assert_eq!(
+            horizon_date("week", wed),
+            Some(date("2026-03-09")),
+            "Monday"
+        );
+        assert_eq!(
+            horizon_date("week", date("2026-03-09")),
+            Some(date("2026-03-09"))
+        );
+        assert_eq!(horizon_date("month", wed), Some(date("2026-03-01")));
+        assert_eq!(horizon_date("someday", wed), None);
+    }
+
+    #[tokio::test]
+    async fn create_edit_toggle_delete() {
+        let pool = pool().await;
+        let day = date(DAY);
+        let id = create(&pool, "Write README", "week", day, 1).await.unwrap();
+        let t = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (t.horizon.as_str(), t.horizon_date.as_deref()),
+            ("week", Some("2026-03-09"))
+        );
+        assert_eq!(open_in(&pool, "week", day).await.unwrap().len(), 1);
+
+        // Scheduling pins it to that day; the project is created by name, then reused.
+        let mut edit = Edit {
+            title: "Write README".into(),
+            notes: "for calenDAr".into(),
+            project: Some("calenDAr".into()),
+            due_date: Some(date("2026-03-20")),
+            scheduled_start: Some(at("2026-03-12", 10, 30)),
+            duration_min: Some(60),
+            horizon: "week".into(),
+            horizon_date: None,
+        };
+        assert!(update(&pool, id, &edit, day, 2).await.unwrap());
+        let t = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (t.horizon.as_str(), t.horizon_date.as_deref()),
+            ("today", Some("2026-03-12"))
+        );
+        assert_eq!(t.project.as_deref(), Some("calenDAr"));
+        assert_eq!(
+            upcoming(&pool, day).await.unwrap().len(),
+            1,
+            "tomorrow's task is upcoming"
+        );
+        edit.project = Some("CALENDAR".into());
+        update(&pool, id, &edit, day, 3).await.unwrap();
+        assert_eq!(
+            project_names(&pool).await.unwrap(),
+            ["calenDAr"],
+            "same project, any case"
+        );
+
+        // Unscheduled again: the horizon date snaps to the month.
+        edit.scheduled_start = None;
+        edit.horizon = "month".into();
+        edit.horizon_date = Some(date("2026-04-17"));
+        update(&pool, id, &edit, day, 4).await.unwrap();
+        let t = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(t.horizon_date.as_deref(), Some("2026-04-01"));
+
+        assert!(toggle_done(&pool, id, 50).await.unwrap());
+        let t = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!((t.status.as_str(), t.done_at), ("done", Some(50)));
+        assert!(
+            open_in(&pool, "month", day).await.unwrap().is_empty(),
+            "done tasks leave the lists"
+        );
+        toggle_done(&pool, id, 60).await.unwrap();
+        let t = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!((t.status.as_str(), t.done_at), ("todo", None));
+
+        assert!(delete(&pool, id).await.unwrap());
+        assert!(get(&pool, id).await.unwrap().is_none());
+        assert!(!toggle_done(&pool, id, 70).await.unwrap(), "missing task");
     }
 }

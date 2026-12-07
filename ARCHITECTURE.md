@@ -71,7 +71,7 @@ flowchart LR
 | Piece | Job |
 |---|---|
 | **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; the same script fetches `/tv/panels` every 30 s and swaps each panel by `id`. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
-| **/admin** | Phone and laptop pages behind a PIN. Edit tasks, projects, routine, topics, cards. Plan views for the day, week and month, with "Plan my day / week / month" (Claude suggests, I accept). Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
+| **/admin** | Phone and laptop pages behind a PIN. Today: quick add with a horizon (Today / This week / This month / Someday), lists grouped Today / Upcoming / This week / This month / Someday, tap the circle to complete, a page per task to edit title, time, estimate, deadline, project (typed; new names create the project) and notes, or delete it (#23). Plain HTML forms: post, then redirect. Installable on the phone's home screen (`/manifest.webmanifest`, public). Later: edit routine, topics, cards. Plan views for the day, week and month, with "Plan my day / week / month" (Claude suggests, I accept). Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
 | **/login, /logout** | PIN form → signed session cookie (30 days); logout clears it (#22). |
 | **/api** | `/api/health` (checks the DB). Data-changing routes live under `/admin` behind the PIN. |
 | **Sync task** | Background tokio task. Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
@@ -109,7 +109,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/tasks.rs` has the task model and today's tasks query (used by the TV and admin from #23 / #24). `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/login`, `/admin`, `/api/health`, static files) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/admin.rs` has the admin pages and their form validation. `src/tasks.rs` has the task model and its queries: today, upcoming, by horizon, create, edit (finds or creates the project), toggle done, delete. `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -119,7 +119,7 @@ src/
   main.rs            # config, migrations, start server + background tasks
   db.rs              # sqlx pool + queries
   tv.rs              # /tv page, timeline range; /tv/panels later
-  routes/admin.rs    # phone pages + write routes (behind auth.rs)
+  admin.rs           # phone/laptop pages + write routes (behind auth.rs)
   auth.rs            # PIN login, session cookie, /admin guard
   calendar.rs        # ICS fetch, parse + expand, store, today's events
   routine.rs         # today's blocks from the weekly routine
@@ -129,8 +129,8 @@ src/
   claude.rs          # Messages API via reqwest (first used by the planner, #58)
   tv_power.rs        # TV on/off schedule, calls the ESP32
 firmware/            # ESP32 IR blaster (separate Cargo project, esp-rs)
-templates/           # askama HTML (base.html, tv.html, admin.html today)
-static/              # app.css
+templates/           # askama HTML: base, tv (+ tv_parts, tv_panels), login, admin, task_edit
+static/              # app.css, icon.svg, manifest.webmanifest (all embedded)
 migrations/          # sqlx SQL migrations, embedded and run at startup
 deploy/
   calendar.service     # systemd unit for the server
@@ -243,7 +243,7 @@ erDiagram
 - `TASK.status`: `todo` | `doing` | `done`. The database enforces: `done` ⇔ `done_at` is set; `someday` ⇔ no `horizon_date`; at most one task `doing`; at most one running `TIME_ENTRY` (partial unique indexes). Deleting a task deletes its time entries.
 - **Today's tasks** (`tasks::today`): open tasks planned for that day or carried over from earlier days, open tasks due that day or earlier, tasks scheduled within the day (appointments, done or not) and tasks finished that day. Scheduled ones first by time, then by deadline. `Task::is_overdue` marks carried-over and past-deadline ones.
 - `TASK.horizon`: `today` | `week` | `month` | `someday`; `horizon_date` is that day, or the week's / month's first day. `duration_min` is the estimate, and the length once scheduled.
-- One-off appointments ("Dentist 16:00") are tasks with a `scheduled_start`: no separate table for my own events.
+- One-off appointments ("Dentist 16:00") are tasks with a `scheduled_start`: no separate table for my own events. Giving a task a time pins it to that day (`horizon = today`, `horizon_date` = that day); otherwise saving snaps `horizon_date` to the day, the week's Monday or the month's first day.
 - "Doing now" = the one `TIME_ENTRY` with no `ended_at`. It belongs to a task **or** a routine block (exactly one of `task_id` / `block_id`).
 - `ROUTINE_BLOCK` is a weekly template: fixed start time and duration on chosen weekdays (`weekdays` like `mon,tue,wed`). Today's blocks are computed from it, not stored per day. A block can link to one project (several "Projects" blocks are fine) or one study topic.
 - `DAILY_NOTE` is what I write after a block or task: what I did / learned. Skipped blocks have no time entry.
@@ -337,6 +337,8 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-07 | Admin pages are plain HTML forms (post, then redirect), no htmx | Every action is one tap and a page reload is instant on the LAN; settles the "revisit for #23" note | #23 |
+| 2026-12-07 | Projects are typed by name on the task (suggestions from existing ones); a new name creates the project | No separate project screen needed to start; matching ignores case | #23 |
 | 2026-12-06 | Admin login: one PIN, stateless HMAC-signed cookie (expiry + signature), HttpOnly + SameSite=Strict, not `Secure` | One user; nothing to store server-side; plain HTTP on LAN/Tailscale (Tailscale encrypts), so `Secure` would block the cookie | #22 |
 | 2026-12-06 | Wrong-PIN limit is global (5 per 15 min), not per IP | Single user on a private network; someone guessing can only lock me out for 15 min. Per-IP if that ever matters | #22 |
 | 2026-12-06 | Data rules live in the database: CHECKs plus partial unique indexes for "one task doing" and "one running time entry" | Holds no matter which page or job writes; a bug can't create two "doing now" | #21 |

@@ -1,7 +1,6 @@
+mod admin;
 mod auth;
 mod calendar;
-// Used by the admin pages and TV panels from #23 / #24 on; tests until then.
-#[allow(dead_code)]
 mod tasks;
 mod tv;
 
@@ -12,7 +11,6 @@ use axum::{
     Router,
     extract::State,
     http::{StatusCode, header},
-    middleware,
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -21,10 +19,6 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use tv::{DayRange, Panels, TvPage, TvPanels};
-
-#[derive(Template)]
-#[template(path = "admin.html")]
-struct AdminPage;
 
 #[derive(Clone)]
 struct AppState {
@@ -97,28 +91,32 @@ fn app(state: AppState) -> Router {
         .route("/tv/panels", get(tv_panels))
         .route("/login", get(auth::login_form).post(auth::login_submit))
         .route("/logout", post(auth::logout))
-        .nest("/admin", admin_routes(state.clone()))
+        .nest("/admin", admin::routes(state.clone()))
         .route("/api/health", get(health))
-        // Embedded so the deploy stays a single binary.
+        // Embedded so the deploy stays a single binary. Public: browsers fetch
+        // the manifest and icon without cookies.
         .route(
             "/static/app.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("../static/app.css"),
+            get(|| asset("text/css", include_str!("../static/app.css"))),
+        )
+        .route(
+            "/static/icon.svg",
+            get(|| asset("image/svg+xml", include_str!("../static/icon.svg"))),
+        )
+        .route(
+            "/manifest.webmanifest",
+            get(|| {
+                asset(
+                    "application/manifest+json",
+                    include_str!("../static/manifest.webmanifest"),
                 )
             }),
         )
         .with_state(state)
 }
 
-/// Everything under /admin needs the PIN session. Routes that change data go
-/// here; anything else under /admin is 404 once logged in, 401 before.
-fn admin_routes(state: AppState) -> Router<AppState> {
-    Router::new()
-        .route("/", get(|| page(AdminPage)))
-        .fallback(|| async { StatusCode::NOT_FOUND })
-        .layer(middleware::from_fn_with_state(state, auth::require_admin))
+async fn asset(content_type: &'static str, body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }
 
 async fn page(t: impl Template) -> Response {
@@ -254,7 +252,7 @@ mod tests {
         };
         let (status, _, admin) = send(&s, with_cookie(get("/admin"))).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(admin.contains("Admin"));
+        assert!(admin.contains("Add a task"));
         assert_eq!(
             send(&s, with_cookie(post_form("/admin/nope", ""))).await.0,
             StatusCode::NOT_FOUND
@@ -281,6 +279,146 @@ mod tests {
                 .to_str()
                 .unwrap()
                 .contains("Max-Age=0")
+        );
+    }
+
+    /// Logs in and returns the `cookie` header value.
+    async fn login(s: &AppState) -> String {
+        let (_, headers, _) = send(s, post_form("/login", "pin=2468")).await;
+        let set = headers["set-cookie"].to_str().unwrap();
+        set.split(';').next().unwrap().to_string()
+    }
+
+    fn authed(mut req: Request<Body>, cookie: &str) -> Request<Body> {
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        req
+    }
+
+    #[tokio::test]
+    async fn tasks_from_the_phone() {
+        let s = state(true).await;
+        let c = login(&s).await;
+
+        // Quick add (default horizon: today) lands in Today.
+        let (status, headers, _) =
+            send(&s, authed(post_form("/admin/tasks", "title=Dentist"), &c)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], "/admin");
+        send(
+            &s,
+            authed(
+                post_form("/admin/tasks", "title=Write+README&horizon=week"),
+                &c,
+            ),
+        )
+        .await;
+        let (_, _, page) = send(&s, authed(get("/admin"), &c)).await;
+        let (today, week) = (
+            page.find("<h2>Today</h2>").unwrap(),
+            page.find("<h2>This week</h2>").unwrap(),
+        );
+        let (dentist, readme) = (
+            page.find("Dentist").unwrap(),
+            page.find("Write README").unwrap(),
+        );
+        assert!(
+            today < dentist && dentist < week && week < readme,
+            "grouped by horizon"
+        );
+
+        // Bad input is refused.
+        assert_eq!(
+            send(&s, authed(post_form("/admin/tasks", "title=+++"), &c))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &s,
+                authed(post_form("/admin/tasks", "title=x&horizon=yesterday"), &c)
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Edit: page, save with a project and a time, bad duration refused.
+        let (status, _, edit) = send(&s, authed(get("/admin/tasks/1"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(edit.contains(r#"value="Dentist""#));
+        let form =
+            "title=Dentist&horizon=today&scheduled=2030-01-02T16:00&duration=60&project=Health";
+        assert_eq!(
+            send(&s, authed(post_form("/admin/tasks/1", form), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        let t = tasks::get(&s.pool, 1).await.unwrap().unwrap();
+        assert_eq!(
+            (t.project.as_deref(), t.duration_min),
+            (Some("Health"), Some(60))
+        );
+        assert_eq!(
+            t.horizon_date.as_deref(),
+            Some("2030-01-02"),
+            "scheduled day becomes its day"
+        );
+        assert_eq!(
+            send(
+                &s,
+                authed(
+                    post_form("/admin/tasks/1", "title=Dentist&horizon=today&duration=0"),
+                    &c
+                )
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Tap to complete, then delete; missing tasks are 404.
+        assert_eq!(
+            send(&s, authed(post_form("/admin/tasks/2/toggle", ""), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            tasks::get(&s.pool, 2).await.unwrap().unwrap().status,
+            "done"
+        );
+        assert_eq!(
+            send(&s, authed(post_form("/admin/tasks/2/delete", ""), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            send(&s, authed(get("/admin/tasks/2"), &c)).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // None of it works without the cookie.
+        assert_eq!(
+            send(&s, post_form("/admin/tasks/1/delete", "")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(tasks::get(&s.pool, 1).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn manifest_and_icon_are_public() {
+        let s = state(true).await;
+        let (status, headers, body) = send(&s, get("/manifest.webmanifest")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "application/manifest+json");
+        assert!(body.contains(r#""start_url": "/admin""#));
+        let (status, headers, _) = send(&s, get("/static/icon.svg")).await;
+        assert_eq!(
+            (status, headers["content-type"].to_str().unwrap()),
+            (StatusCode::OK, "image/svg+xml")
         );
     }
 
