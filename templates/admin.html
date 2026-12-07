@@ -1,43 +1,62 @@
 {% extends "base.html" %}
-{% block title %}calenDAr · Tasks{% endblock %}
-{% block body_class %}admin{% endblock %}
+{% block title %}calenDAr · Departures{% endblock %}
+{% block body_class %}board{% endblock %}
 {% block content %}
-<main class="admin-main">
-  <header class="admin-top">
-    <h1>Tasks</h1>
-    <form method="post" action="/logout"><button type="submit" class="quiet">Log out</button></form>
-  </header>
+<main class="board-main">
+  <div class="bar"><span>{{ date }}</span><span class="amber" id="clock">{{ clock }}</span></div>
+  <div class="title-row">
+    <h1>Departures</h1>
+    <form method="post" action="/logout"><button type="submit" class="link">Log out</button></form>
+  </div>
 
-  <form class="quick-add" method="post" action="/admin/tasks">
-    <input name="title" aria-label="New task" placeholder="Add a task…" required maxlength="200" autocomplete="off" enterkeyhint="done">
-    <div class="horizons" role="radiogroup" aria-label="When">
-      {% for (value, label) in horizons %}
+  <form class="cmd" method="post" action="/admin/tasks">
+    <div class="cmd-line">
+      <span class="prompt" aria-hidden="true">›</span>
+      <input name="title" aria-label="New task" placeholder="add task" required maxlength="200" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="cmd-add">Add</button>
+    </div>
+    <div class="segs" role="radiogroup" aria-label="When">
+      {% for (value, label) in segments %}
       <label><input type="radio" name="horizon" value="{{ value }}"{% if loop.first %} checked{% endif %}><span>{{ label }}</span></label>
       {% endfor %}
     </div>
-    <button type="submit" class="primary">Add</button>
   </form>
+
+  {% if empty %}
+  <p class="empty-board">No departures. Add a task above.</p>
+  {% else %}
+  <div class="cols" aria-hidden="true"><span></span><span>Time</span><span>Task</span><span>Status</span></div>
+  {% endif %}
 
   {% for g in groups %}{% if !g.rows.is_empty() %}
   <section class="group">
     <h2>{{ g.title }}</h2>
-    <ul class="task-list">
+    <ul class="rows">
       {% for r in g.rows %}
-      <li class="task{% if r.done %} done{% endif %}{% if r.overdue %} overdue{% endif %}">
+      <li class="row{% if r.done() %} done{% endif %}">
         <form method="post" action="/admin/tasks/{{ r.id }}/toggle">
-          <button type="submit" class="check" aria-label="{% if r.done %}Mark not done{% else %}Mark done{% endif %}: {{ r.title }}">{% if r.done %}✓{% endif %}</button>
+          <button type="submit" class="sq" aria-label="{% if r.done() %}Mark not done{% else %}Mark done{% endif %}: {{ r.title }}">{% if r.done() %}✓{% endif %}</button>
         </form>
         <a href="/admin/tasks/{{ r.id }}">
-          <span class="task-title">{{ r.title }}</span>
-          {% if r.overdue %}<span class="badge">overdue</span>{% endif %}
-          {% if !r.meta.is_empty() %}<span class="task-meta">{{ r.meta }}</span>{% endif %}
+          <span class="t">{{ r.time }}</span>
+          <span class="name">{{ r.title }}{% if !r.meta.is_empty() %}<small>{{ r.meta }}</small>{% endif %}</span>
         </a>
+        <span class="tag {{ r.status.class() }}">{{ r.status.label() }}</span>
       </li>
       {% endfor %}
     </ul>
   </section>
   {% endif %}{% endfor %}
-
-  {% if empty %}<p>No tasks yet. Add one above.</p>{% endif %}
 </main>
+<script>
+  // Keep the header clock current.
+  (() => {
+    const clock = document.getElementById("clock");
+    const pad = (n) => String(n).padStart(2, "0");
+    setInterval(() => {
+      const d = new Date();
+      clock.textContent = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }, 15000);
+  })();
+</script>
 {% endblock %}

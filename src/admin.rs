@@ -57,12 +57,134 @@ fn back_to_list() -> Response {
 
 // ---------- list ----------
 
+/// Short labels for the quick-add segmented control (same values as HORIZONS).
+const SEGMENTS: [(&str, &str); 4] = [
+    ("today", "Today"),
+    ("week", "Week"),
+    ("month", "Month"),
+    ("someday", "Someday"),
+];
+
+/// Where a task stands, shown as a departures-board status.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Status {
+    Landed,
+    Delayed,
+    Boarding,
+    OnTime,
+    Ready,
+    Scheduled,
+    Standby,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Landed => "LANDED",
+            Status::Delayed => "DELAYED",
+            Status::Boarding => "BOARDING",
+            Status::OnTime => "ON TIME",
+            Status::Ready => "READY",
+            Status::Scheduled => "SCHEDULED",
+            Status::Standby => "STANDBY",
+        }
+    }
+
+    /// CSS modifier for the status tag.
+    pub fn class(self) -> &'static str {
+        match self {
+            Status::Landed => "landed",
+            Status::Delayed => "delayed",
+            Status::Boarding => "boarding",
+            Status::OnTime | Status::Ready | Status::Scheduled => "open",
+            Status::Standby => "standby",
+        }
+    }
+}
+
+/// Done → LANDED; late → DELAYED; running now → BOARDING; later today or on a
+/// coming day → ON TIME; today without a time → READY; week / month →
+/// SCHEDULED; someday → STANDBY. A scheduled task whose time has passed and
+/// isn't done is DELAYED.
+pub fn board_status(t: &Task, date: NaiveDate, now: i64) -> Status {
+    if t.status == "done" {
+        return Status::Landed;
+    }
+    if t.is_overdue(date) {
+        return Status::Delayed;
+    }
+    if let Some(start) = t.scheduled_start {
+        let end = start + t.duration_min.unwrap_or(0) * 60;
+        return if now < start {
+            Status::OnTime
+        } else if now < end {
+            Status::Boarding
+        } else {
+            Status::Delayed
+        };
+    }
+    match t.horizon.as_str() {
+        "today" => Status::Ready,
+        "someday" => Status::Standby,
+        _ => Status::Scheduled,
+    }
+}
+
+/// The board's left column: "16:00" today, "TUE" for another day, the
+/// deadline ("FRI" this week, "DEC 20" later), or the horizon ("WEEK", "DEC",
+/// "TBA"), "—" when there's nothing to say.
+pub fn board_time(t: &Task, date: NaiveDate) -> String {
+    let upper = |s: String| s.to_uppercase();
+    if let Some(local) = t
+        .scheduled_start
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+    {
+        return if local.date_naive() == date {
+            local.format("%H:%M").to_string()
+        } else {
+            upper(local.format("%a").to_string())
+        };
+    }
+    if let Some(due) = t
+        .due_date
+        .as_deref()
+        .and_then(|d| d.parse::<NaiveDate>().ok())
+    {
+        let days = (due - date).num_days();
+        return upper(
+            if (0..7).contains(&days) {
+                due.format("%a")
+            } else {
+                due.format("%b %-d")
+            }
+            .to_string(),
+        );
+    }
+    match (
+        t.horizon.as_str(),
+        t.horizon_date
+            .as_deref()
+            .and_then(|d| d.parse::<NaiveDate>().ok()),
+    ) {
+        ("week", _) => "WEEK".into(),
+        ("month", Some(d)) => upper(d.format("%b").to_string()),
+        ("someday", _) => "TBA".into(),
+        _ => "—".into(),
+    }
+}
+
 struct Row {
     id: i64,
     title: String,
-    done: bool,
-    overdue: bool,
+    time: String,
+    status: Status,
     meta: String,
+}
+
+impl Row {
+    fn done(&self) -> bool {
+        self.status == Status::Landed
+    }
 }
 
 struct Group {
@@ -73,26 +195,25 @@ struct Group {
 #[derive(Template)]
 #[template(path = "admin.html")]
 struct ListPage {
-    horizons: [(&'static str, &'static str); 4],
+    segments: [(&'static str, &'static str); 4],
     groups: Vec<Group>,
     empty: bool,
+    /// "MON 07 DEC"
+    date: String,
+    /// "08:42", kept current by the page.
+    clock: String,
 }
 
-fn hhmm(ts: i64, with_day: bool) -> String {
-    Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .map_or_else(String::new, |t| {
-            t.format(if with_day { "%a %H:%M" } else { "%H:%M" })
-                .to_string()
-        })
-}
-
-/// "16:00 · 1 h · due Mar 20 · calenDAr"
-fn meta(t: &Task, with_day: bool) -> String {
+/// "1 h 30 min · due Mar 20 · calenDAr", plus the time when the time column
+/// shows only the day.
+fn meta(t: &Task, date: NaiveDate) -> String {
     let mut parts = Vec::new();
-    if let Some(ts) = t.scheduled_start {
-        parts.push(hhmm(ts, with_day));
+    if let Some(local) = t
+        .scheduled_start
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .filter(|l| l.date_naive() != date)
+    {
+        parts.push(local.format("%H:%M").to_string());
     }
     if let Some(min) = t.duration_min {
         parts.push(match (min / 60, min % 60) {
@@ -114,14 +235,14 @@ fn meta(t: &Task, with_day: bool) -> String {
     parts.join(" · ")
 }
 
-fn rows(tasks: Vec<Task>, date: NaiveDate, with_day: bool) -> Vec<Row> {
+fn rows(tasks: Vec<Task>, date: NaiveDate, now: i64) -> Vec<Row> {
     tasks
         .into_iter()
         .map(|t| Row {
             id: t.id,
-            done: t.status == "done",
-            overdue: t.is_overdue(date),
-            meta: meta(&t, with_day),
+            time: board_time(&t, date),
+            status: board_status(&t, date, now),
+            meta: meta(&t, date),
             title: t.title,
         })
         .collect()
@@ -129,27 +250,28 @@ fn rows(tasks: Vec<Task>, date: NaiveDate, with_day: bool) -> Vec<Row> {
 
 async fn list(State(s): State<AppState>) -> Response {
     let date = today();
+    let now = now();
     let result: sqlx::Result<Vec<Group>> = async {
         Ok(vec![
             Group {
                 title: "Today",
-                rows: rows(tasks::today(&s.pool, date).await?, date, false),
+                rows: rows(tasks::today(&s.pool, date).await?, date, now),
             },
             Group {
                 title: "Upcoming",
-                rows: rows(tasks::upcoming(&s.pool, date).await?, date, true),
+                rows: rows(tasks::upcoming(&s.pool, date).await?, date, now),
             },
             Group {
                 title: "This week",
-                rows: rows(tasks::open_in(&s.pool, "week", date).await?, date, false),
+                rows: rows(tasks::open_in(&s.pool, "week", date).await?, date, now),
             },
             Group {
                 title: "This month",
-                rows: rows(tasks::open_in(&s.pool, "month", date).await?, date, false),
+                rows: rows(tasks::open_in(&s.pool, "month", date).await?, date, now),
             },
             Group {
                 title: "Someday",
-                rows: rows(tasks::open_in(&s.pool, "someday", date).await?, date, false),
+                rows: rows(tasks::open_in(&s.pool, "someday", date).await?, date, now),
             },
         ])
     }
@@ -157,10 +279,13 @@ async fn list(State(s): State<AppState>) -> Response {
     match result {
         Ok(groups) => {
             let empty = groups.iter().all(|g| g.rows.is_empty());
+            let local = Local::now();
             page(ListPage {
-                horizons: HORIZONS,
+                segments: SEGMENTS,
                 groups,
                 empty,
+                date: local.format("%a %d %b").to_string().to_uppercase(),
+                clock: local.format("%H:%M").to_string(),
             })
             .await
         }
@@ -404,22 +529,153 @@ mod tests {
         }
     }
 
-    #[test]
-    fn meta_line() {
-        let t = Task {
+    fn task(f: impl FnOnce(&mut Task)) -> Task {
+        let mut t = Task {
             id: 1,
-            project_id: Some(1),
-            project: Some("calenDAr".into()),
+            project_id: None,
+            project: None,
             title: "x".into(),
             notes: String::new(),
-            due_date: Some("2026-03-20".into()),
+            due_date: None,
             scheduled_start: None,
-            duration_min: Some(90),
-            horizon: "week".into(),
-            horizon_date: Some("2026-03-09".into()),
+            duration_min: None,
+            horizon: "today".into(),
+            horizon_date: Some("2026-03-10".into()),
             status: "todo".into(),
             done_at: None,
         };
-        assert_eq!(meta(&t, false), "1 h 30 min · due Mar 20 · calenDAr");
+        f(&mut t);
+        t
+    }
+
+    fn at(d: &str, hh: u32, mm: u32) -> i64 {
+        let naive = d
+            .parse::<NaiveDate>()
+            .unwrap()
+            .and_hms_opt(hh, mm, 0)
+            .unwrap();
+        local_to_utc(naive).timestamp()
+    }
+
+    const DAY: &str = "2026-03-10"; // a Tuesday
+
+    #[test]
+    fn board_statuses() {
+        let date: NaiveDate = DAY.parse().unwrap();
+        let now = at(DAY, 10, 0);
+        let st = |t: Task| board_status(&t, date, now);
+        assert_eq!(
+            st(task(|t| {
+                t.status = "done".into();
+                t.done_at = Some(now)
+            })),
+            Status::Landed
+        );
+        assert_eq!(
+            st(task(|t| t.due_date = Some("2026-03-09".into()))),
+            Status::Delayed
+        );
+        assert_eq!(
+            st(task(|t| t.horizon_date = Some("2026-03-08".into()))),
+            Status::Delayed,
+            "carried over"
+        );
+        let sched = |h, m, dur| {
+            task(move |t| {
+                t.scheduled_start = Some(at(DAY, h, m));
+                t.duration_min = dur;
+            })
+        };
+        assert_eq!(
+            st(sched(9, 30, Some(60))),
+            Status::Boarding,
+            "09:30-10:30 at 10:00"
+        );
+        assert_eq!(
+            st(sched(10, 0, Some(30))),
+            Status::Boarding,
+            "starts exactly now"
+        );
+        assert_eq!(st(sched(11, 0, Some(30))), Status::OnTime);
+        assert_eq!(
+            st(sched(8, 0, Some(60))),
+            Status::Delayed,
+            "time passed, not done"
+        );
+        assert_eq!(
+            st(sched(9, 0, None)),
+            Status::Delayed,
+            "no duration: late once started"
+        );
+        assert_eq!(st(task(|_| {})), Status::Ready);
+        assert_eq!(
+            st(task(|t| {
+                t.horizon = "week".into();
+                t.horizon_date = Some("2026-03-09".into())
+            })),
+            Status::Scheduled
+        );
+        assert_eq!(
+            st(task(|t| {
+                t.horizon = "someday".into();
+                t.horizon_date = None
+            })),
+            Status::Standby
+        );
+    }
+
+    #[test]
+    fn board_time_column() {
+        let date: NaiveDate = DAY.parse().unwrap();
+        let col = |t: Task| board_time(&t, date);
+        assert_eq!(
+            col(task(|t| t.scheduled_start = Some(at(DAY, 16, 5)))),
+            "16:05"
+        );
+        assert_eq!(
+            col(task(|t| t.scheduled_start = Some(at("2026-03-12", 9, 0)))),
+            "THU"
+        );
+        assert_eq!(col(task(|t| t.due_date = Some("2026-03-13".into()))), "FRI");
+        assert_eq!(
+            col(task(|t| t.due_date = Some("2026-03-20".into()))),
+            "MAR 20"
+        );
+        assert_eq!(
+            col(task(|t| {
+                t.horizon = "week".into();
+                t.horizon_date = Some("2026-03-09".into())
+            })),
+            "WEEK"
+        );
+        assert_eq!(
+            col(task(|t| {
+                t.horizon = "month".into();
+                t.horizon_date = Some("2026-04-01".into())
+            })),
+            "APR"
+        );
+        assert_eq!(
+            col(task(|t| {
+                t.horizon = "someday".into();
+                t.horizon_date = None
+            })),
+            "TBA"
+        );
+        assert_eq!(col(task(|_| {})), "—");
+    }
+
+    #[test]
+    fn meta_line() {
+        let date: NaiveDate = DAY.parse().unwrap();
+        let t = task(|t| {
+            t.project = Some("calenDAr".into());
+            t.due_date = Some("2026-03-20".into());
+            t.duration_min = Some(90);
+            t.scheduled_start = Some(at("2026-03-12", 16, 0));
+        });
+        assert_eq!(meta(&t, date), "16:00 · 1 h 30 min · due Mar 20 · calenDAr");
+        let t = task(|t| t.scheduled_start = Some(at(DAY, 16, 0)));
+        assert_eq!(meta(&t, date), "", "today's time is in the time column");
     }
 }
