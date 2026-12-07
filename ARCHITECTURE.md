@@ -53,7 +53,7 @@ calenDAr turns an old TV into a wall dashboard for my day: an hour-by-hour calen
 flowchart LR
   subgraph Home["Home network / Tailscale"]
     subgraph Laptop["ASUS Taichi 21 (Debian)"]
-      K["cog kiosk<br/>/tv"] -->|htmx poll every 30 s| S
+      K["cog kiosk<br/>/tv"] -->|"fetch /tv/panels every 30 s"| S
       S["calendar (Rust binary)<br/>/tv, /admin, /api"] --> DB[(SQLite<br/>data/calendar.db)]
       J["Sync task<br/>every 5 min"] --> DB
       R["Review task<br/>DAY_REVIEW_AT"] --> DB
@@ -70,7 +70,7 @@ flowchart LR
 
 | Piece | Job |
 |---|---|
-| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; htmx refreshes the data panels from `/tv/panels` every 30 s. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
+| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; the same script fetches `/tv/panels` every 30 s and swaps each panel by `id`. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
 | **/admin** | Phone and laptop pages behind a PIN. Edit tasks, projects, routine, topics, cards. Plan views for the day, week and month, with "Plan my day / week / month" (Claude suggests, I accept). Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
 | **/api** | Write routes for the phone (admin cookie required) and `/api/health`. |
 | **Sync task** | Background tokio task. Fetches ICS calendars every 5 min into SQLite, so the TV keeps working when the internet is down. |
@@ -89,7 +89,7 @@ flowchart LR
 |---|---|---|
 | Language | **Rust** | One small, fast binary that fits easily in 4 GB. It's what I'm studying, so the project is practice too. |
 | Server | **tokio + axum** | Serves the TV page, the phone pages and the API from one process. Runs background tasks (sync, review). |
-| Pages | **askama** templates + **htmx** + plain CSS | Server-rendered HTML, a tiny vendored JS file, no frontend framework or build step. |
+| Pages | **askama** templates + plain CSS + a little plain JS | Server-rendered HTML, no frontend framework, no build step, no JS library. The TV's refresh is `fetch()` + swap by `id`. |
 | DB | **SQLite** via **sqlx** | One user, one box: no database server. Migrations run at startup. A single file is easy to back up. |
 | HTTP client | **reqwest** (rustls TLS) | Calendar feeds and the Claude API. No OpenSSL to install on the laptop. |
 | Calendar | **ICS feeds** via the `icalendar` crate (parser + recurrence, built on `rrule`) and `chrono-tz` | Works with Google, iCloud and Outlook through a private URL. No OAuth. Read-only, which is all the TV needs. |
@@ -100,7 +100,7 @@ flowchart LR
 | TV power | **ESP32** firmware in Rust (esp-rs: `esp-idf-svc`, RMT peripheral for IR), flashed with `espflash` | Infrared works on any TV, no HDMI-CEC needed. Same language as the server. |
 | Ops | systemd, Tailscale, GitHub Actions builds the binary, `deploy.sh` copies it | Nothing compiles on the laptop. No Docker. |
 
-**Updating the TV:** htmx polls `/tv/panels` every 30 s and swaps in fresh HTML. A failed request keeps the old content. Switch to Server-Sent Events only if 30 s ever feels slow (e.g. for remote-control reactions, #31).
+**Updating the TV:** the page fetches `/tv/panels` every 30 s and swaps in fresh HTML. A failed request keeps the old content. Switch to Server-Sent Events only if 30 s ever feels slow (e.g. for remote-control reactions, #31).
 
 **Considered, not used now:** GPUI (needs Vulkan; the Taichi's Intel HD 4000 only has incomplete Vulkan 1.0 support on Linux), Tauri (could wrap the same pages later), Next.js (too heavy for 4 GB).
 
@@ -108,7 +108,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `migrations/0001_events.sql` creates the `events` cache; `tests/fixtures/sample.ics` is the test calendar. Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file. htmx gets vendored into `static/` when the first page needs it (#20).
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/admin`, `/api/health`, `/static/app.css`) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `migrations/0001_events.sql` creates the `events` cache; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -128,7 +128,7 @@ src/
   tv_power.rs        # TV on/off schedule, calls the ESP32
 firmware/            # ESP32 IR blaster (separate Cargo project, esp-rs)
 templates/           # askama HTML (base.html, tv.html, admin.html today)
-static/              # app.css today; htmx.min.js from #20
+static/              # app.css
 migrations/          # sqlx SQL migrations, embedded and run at startup
 deploy/
   calendar.service     # systemd unit for the server
@@ -249,9 +249,9 @@ Tables land in #21 (tasks), #36 (routine and review) and #26 (study).
 
 ## 6. Key flows
 
-**TV refresh.** Kiosk loads `/tv` → every 30 s htmx requests `/tv/panels` (clock, timeline, now/next, tasks, projects, doing now, study card) and swaps it in. If a request fails, the old panels stay and a "stale since hh:mm" badge appears. Full reload nightly.
+**TV refresh.** Kiosk loads `/tv` → every 30 s, and whenever a Now / Next countdown reaches zero, the page fetches `/tv/panels`: one HTML fragment with every data panel (events on the timeline, all-day chips, Now / Next; tasks, projects and the study card later), each with an `id`. Each element replaces the one with the same `id`; no page reload. If a request fails, the old panels stay and a "stale since hh:mm" badge appears until the next success. At 03:30 the page reloads fully to clear memory, but only after `/api/health` answers, so a down server never leaves the TV on an error page.
 
-**Now / Next.** The server picks, among today's timed items: *now* = the running one that ends soonest (running = from start up to, not including, end); *next* = the earliest one starting later (`now_next` in `src/tv.rs`, tested with a fake clock). The page counts down to those timestamps every second, with a progress bar for *now*, and shows free time until the next item. When a countdown hits zero it reloads so the server picks again; #20 replaces the reload with an htmx panel refresh. Today the items are calendar events; scheduled tasks and routine blocks join them in M2.
+**Now / Next.** The server picks, among today's timed items: *now* = the running one that ends soonest (running = from start up to, not including, end); *next* = the earliest one starting later (`now_next` in `src/tv.rs`, tested with a fake clock). The page counts down to those timestamps every second, with a progress bar for *now*, and shows free time until the next item. When a countdown hits zero the page refreshes its panels (see TV refresh) so the server picks again. Today the items are calendar events; scheduled tasks and routine blocks join them in M2.
 
 **Calendar sync.** At startup and every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events (RRULE, EXDATE, moved/cancelled occurrences via RECURRENCE-ID) for yesterday through tomorrow → replace that feed's rows in `EVENT` in one transaction. A failed fetch keeps the old rows. Unknown time zones (e.g. Outlook's Windows names) and floating times are read as the laptop's local time. Feed URLs are secrets: never logged. The TV page draws today's rows; it picks up new ones when it refreshes (#20).
 
@@ -329,6 +329,7 @@ Newest first. One line per decision, plus the issue/PR where it was made. Never 
 
 | Date | Decision | Why | Ref |
 |---|---|---|---|
+| 2026-12-06 | No htmx (supersedes the htmx part of the #42 stack row): the TV refreshes with `fetch()` + swap by `id` | The only job was one polled swap, ~10 lines of plain JS; no library to vendor or update. Revisit for the phone forms (#23) if they need it | #20 |
 | 2026-12-06 | AI planning suggests, I decide: every suggestion is a draft I accept, edit or reject; the server checks suggestions before showing them | My schedule stays mine; a bad suggestion can't silently overwrite the day | #55 |
 | 2026-12-06 | One-off appointments are tasks with a time, not a separate events table | One concept to edit and plan; the TV draws scheduled tasks on the timeline | #55 |
 | 2026-12-06 | calenDAr is the main planner; Google/iCloud/Outlook sync is optional (off when `CALENDAR_ICS_URLS` is empty) | I want to plan my days myself, from phone or laptop, with AI help | #55 |

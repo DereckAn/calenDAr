@@ -1,0 +1,47 @@
+{#- The TV's data panels. Rendered in the full page (tv.html) and in the
+    /tv/panels fragment, which the page fetches every 30 s and swaps in by id. -#}
+
+{% macro events(events) %}
+<div class="events" id="events">
+  {% for e in events %}
+  <div class="event" style="top: {{ "{:.3}"|format(e.top_pct) }}%; height: {{ "{:.3}"|format(e.height_pct) }}%; left: {{ "{:.3}"|format(e.left_pct) }}%; width: {{ "{:.3}"|format(e.width_pct) }}%">
+    <span class="event-title">{{ e.title }}</span> <span class="event-time">{{ e.time }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro all_day(all_day) %}
+<ul class="all-day" id="all-day"{% if all_day.is_empty() %} hidden{% endif %}>
+  {% for title in all_day %}<li>{{ title }}</li>{% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro now_next(now, next) %}
+<section class="slot now-next" id="now-next">
+  <div>
+    <h2>Now</h2>
+    {% if let Some(n) = now %}
+    <p class="big">{{ n.title }}</p>
+    <p class="meta"><span data-until="{{ n.end }}"></span> left · until {{ n.end_hhmm }}</p>
+    <div class="progress"><div class="progress-bar" data-from="{{ n.start }}" data-to="{{ n.end }}"></div></div>
+    {% else %}
+    <p class="big">Free time</p>
+    {% if let Some(x) = next %}
+    <p class="meta"><span data-until="{{ x.start }}"></span> until {{ x.start_hhmm }}</p>
+    {% else %}
+    <p class="meta">for the rest of the day</p>
+    {% endif %}
+    {% endif %}
+  </div>
+  <div>
+    <h2>Next</h2>
+    {% if let Some(x) = next %}
+    <p class="big">{{ x.title }}</p>
+    <p class="meta">{{ x.start_hhmm }} · in <span data-until="{{ x.start }}"></span></p>
+    {% else %}
+    <p class="big empty">Nothing else today</p>
+    {% endif %}
+  </div>
+</section>
+{% endmacro %}

@@ -146,6 +146,20 @@ p { color: var(--muted); }
   background: var(--event);
 }
 
+/* Shown when /tv/panels can't be reached; the last data stays on screen. */
+.stale {
+  position: fixed;
+  top: 2vh;
+  right: 2vw;
+  padding: 0.1em 0.6em;
+  border-radius: 0.8vh;
+  background: #5c4400;
+  color: #ffd60a;
+  z-index: 2;
+}
+
+.stale[hidden], .all-day[hidden] { display: none; }
+
 .clock-box { grid-area: clock; }
 .clock { font-size: 6em; font-weight: 600; line-height: 1; }
 .date { font-size: 1.6em; color: var(--muted); margin-top: 0.2em; }

@@ -130,6 +130,18 @@ pub fn layout(day: DayRange, events: &[(String, String, i64, i64)]) -> Vec<Event
 pub struct TvPage {
     pub day: DayRange,
     pub hours: Vec<HourMark>,
+    pub p: Panels,
+}
+
+/// Just the data panels, as an HTML fragment the page swaps in every 30 s.
+#[derive(Template)]
+#[template(path = "tv_panels.html")]
+pub struct TvPanels {
+    pub p: Panels,
+}
+
+/// The parts of the TV that change with the data (see templates/tv_parts.html).
+pub struct Panels {
     pub all_day: Vec<String>,
     pub events: Vec<EventBox>,
     pub now: Option<Slot>,
@@ -182,7 +194,7 @@ fn hhmm(ts: i64) -> String {
         .map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
-impl TvPage {
+impl Panels {
     /// `now` in Unix seconds.
     pub fn new(day: DayRange, events: &[Event], now: i64) -> Self {
         let (midnight, _) = today_bounds();
@@ -203,8 +215,6 @@ impl TvPage {
             })
             .collect();
         Self {
-            day,
-            hours: day.hour_marks(),
             all_day: events
                 .iter()
                 .filter(|e| e.all_day)
@@ -213,6 +223,16 @@ impl TvPage {
             events: layout(day, &timed),
             now: current.map(Slot::from),
             next: next.map(Slot::from),
+        }
+    }
+}
+
+impl TvPage {
+    pub fn new(day: DayRange, events: &[Event], now: i64) -> Self {
+        Self {
+            day,
+            hours: day.hour_marks(),
+            p: Panels::new(day, events, now),
         }
     }
 }
