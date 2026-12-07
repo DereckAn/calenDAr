@@ -1,58 +1,25 @@
 {% extends "base.html" %}
+{%- import "tv_parts.html" as parts -%}
 {% block title %}calenDAr · TV{% endblock %}
 {% block body_class %}tv{% endblock %}
 {% block content %}
 <main class="tv-grid">
+  <div class="stale" id="stale" hidden></div>
   <section class="timeline" id="timeline" data-start="{{ day.start }}" data-end="{{ day.end }}" aria-label="Today">
     {% for h in hours %}
     <div class="hour" style="top: {{ "{:.3}"|format(h.top_pct) }}%"><span>{{ h.label }}</span></div>
     {% endfor %}
-    <div class="events">
-      {% for e in events %}
-      <div class="event" style="top: {{ "{:.3}"|format(e.top_pct) }}%; height: {{ "{:.3}"|format(e.height_pct) }}%; left: {{ "{:.3}"|format(e.left_pct) }}%; width: {{ "{:.3}"|format(e.width_pct) }}%">
-        <span class="event-title">{{ e.title }}</span> <span class="event-time">{{ e.time }}</span>
-      </div>
-      {% endfor %}
-    </div>
+    {% call parts::events(p.events) %}{% endcall %}
     <div class="now-line" id="now-line" hidden></div>
   </section>
 
   <header class="clock-box">
     <div class="clock" id="clock">--:--</div>
     <div class="date" id="date"></div>
-    {% if !all_day.is_empty() %}
-    <ul class="all-day">
-      {% for title in all_day %}<li>{{ title }}</li>{% endfor %}
-    </ul>
-    {% endif %}
+    {% call parts::all_day(p.all_day) %}{% endcall %}
   </header>
 
-  <section class="slot now-next">
-    <div>
-      <h2>Now</h2>
-      {% if let Some(n) = now %}
-      <p class="big">{{ n.title }}</p>
-      <p class="meta"><span data-until="{{ n.end }}"></span> left · until {{ n.end_hhmm }}</p>
-      <div class="progress"><div class="progress-bar" data-from="{{ n.start }}" data-to="{{ n.end }}"></div></div>
-      {% else %}
-      <p class="big">Free time</p>
-      {% if let Some(x) = next %}
-      <p class="meta"><span data-until="{{ x.start }}"></span> until {{ x.start_hhmm }}</p>
-      {% else %}
-      <p class="meta">for the rest of the day</p>
-      {% endif %}
-      {% endif %}
-    </div>
-    <div>
-      <h2>Next</h2>
-      {% if let Some(x) = next %}
-      <p class="big">{{ x.title }}</p>
-      <p class="meta">{{ x.start_hhmm }} · in <span data-until="{{ x.start }}"></span></p>
-      {% else %}
-      <p class="big empty">Nothing else today</p>
-      {% endif %}
-    </div>
-  </section>
+  {% call parts::now_next(p.now, p.next) %}{% endcall %}
   <section class="slot tasks"><h2>Tasks</h2><p class="empty">No tasks yet</p></section>
   <section class="slot projects"><h2>Projects</h2><p class="empty">No projects yet</p></section>
   <section class="slot study"><h2>Study</h2><p class="empty">No cards due</p></section>
@@ -85,9 +52,9 @@
       return m ? h + " h " + m + " min" : h + " h";
     }
 
-    // Countdowns and the progress bar. When a countdown reaches zero the server
-    // must pick a new now/next, so reload (only after seeing it count down, to
-    // never loop if the clocks disagree). #20 replaces the reload with htmx.
+    // Countdowns and the progress bar. At zero the server must pick a new
+    // now/next, so refresh the panels (only after seeing it count down, so a
+    // clock mismatch can't cause a refresh loop).
     function countdowns(t) {
       for (const el of document.querySelectorAll("[data-until]")) {
         const ms = Number(el.dataset.until) * 1000 - t;
@@ -95,8 +62,8 @@
           el.dataset.seen = "1";
           el.textContent = span(ms);
         } else if (el.dataset.seen) {
-          location.reload();
-          return;
+          delete el.dataset.seen;
+          refresh();
         }
       }
       for (const bar of document.querySelectorAll("[data-from]")) {
@@ -106,8 +73,46 @@
       }
     }
 
+    // Every 30 s: fetch the panels and swap each element with the same id.
+    // If the server doesn't answer, keep what's on screen and show since when.
+    let lastOk = new Date();
+    async function refresh() {
+      try {
+        const res = await fetch("/tv/panels", { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const fresh = document.createElement("template");
+        fresh.innerHTML = await res.text();
+        // A copy: replaceWith moves each element out of the fragment.
+        for (const el of [...fresh.content.children]) {
+          if (el.id) document.getElementById(el.id)?.replaceWith(el);
+        }
+        lastOk = new Date();
+        $("stale").hidden = true;
+        countdowns(Date.now());
+      } catch {
+        $("stale").textContent = "stale since " + pad(lastOk.getHours()) + ":" + pad(lastOk.getMinutes());
+        $("stale").hidden = false;
+      }
+    }
+
+    // Full reload at 03:30 to clear memory, but only if the server is up:
+    // a reload while it's down would leave the TV on an error page.
+    function nightlyReload() {
+      const at = new Date();
+      at.setHours(3, 30, 0, 0);
+      if (at <= new Date()) at.setDate(at.getDate() + 1);
+      setTimeout(async function tryReload() {
+        try {
+          if ((await fetch("/api/health", { cache: "no-store" })).ok) return location.reload();
+        } catch {}
+        setTimeout(tryReload, 5 * 60 * 1000);
+      }, at - new Date());
+    }
+
     tick();
     setInterval(tick, 1000);
+    setInterval(refresh, 30 * 1000);
+    nightlyReload();
   })();
 </script>
 {% endblock %}

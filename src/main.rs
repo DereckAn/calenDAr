@@ -15,7 +15,7 @@ use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use tv::{DayRange, TvPage};
+use tv::{DayRange, Panels, TvPage, TvPanels};
 
 #[derive(Template)]
 #[template(path = "admin.html")]
@@ -77,6 +77,7 @@ async fn connect(url: &str) -> Result<SqlitePool, Box<dyn std::error::Error>> {
 fn app(state: AppState) -> Router {
     Router::new()
         .route("/tv", get(tv_page))
+        .route("/tv/panels", get(tv_panels))
         .route("/admin", get(|| page(AdminPage)))
         .route("/api/health", get(health))
         // Embedded so the deploy stays a single binary.
@@ -101,9 +102,25 @@ async fn page(t: impl Template) -> Response {
 
 async fn tv_page(State(s): State<AppState>) -> Response {
     match calendar::today(&s.pool).await {
-        Ok(events) => page(TvPage::new(s.day, &events, chrono::Utc::now().timestamp())).await,
+        Ok(events) => page(TvPage::new(s.day, &events, now())).await,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+async fn tv_panels(State(s): State<AppState>) -> Response {
+    match calendar::today(&s.pool).await {
+        Ok(events) => {
+            page(TvPanels {
+                p: Panels::new(s.day, &events, now()),
+            })
+            .await
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 
 async fn health(State(s): State<AppState>) -> (StatusCode, &'static str) {
@@ -142,6 +159,14 @@ mod tests {
         assert!(tv.contains("/static/app.css"));
         assert!(tv.contains(r#"data-start="360" data-end="1380""#));
         assert!(tv.contains("06:00") && tv.contains("23:00"));
+
+        let (status, panels) = get_body("/tv/panels").await;
+        assert_eq!(status, StatusCode::OK);
+        for id in [r#"id="events""#, r#"id="all-day""#, r#"id="now-next""#] {
+            assert!(panels.contains(id), "panels fragment is missing {id}");
+            assert!(tv.contains(id), "full page is missing {id}");
+        }
+        assert!(!panels.contains("<html"), "panels must be a fragment");
 
         let (status, admin) = get_body("/admin").await;
         assert_eq!(status, StatusCode::OK);
