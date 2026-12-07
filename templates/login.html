@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · Log in{% endblock %}
+{% block content %}
+<main class="login">
+  <h1>calenDAr</h1>
+  <form method="post" action="/login">
+    <label for="pin">PIN</label>
+    <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password" required autofocus>
+    {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+    <button type="submit">Log in</button>
+  </form>
+</main>
+{% endblock %}
