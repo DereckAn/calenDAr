@@ -259,7 +259,7 @@ mod tests {
         };
         let (status, _, admin) = send(&s, with_cookie(get("/admin"))).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(admin.contains("Add a task"));
+        assert!(admin.contains("Departures"));
         assert_eq!(
             send(&s, with_cookie(post_form("/admin/nope", ""))).await.0,
             StatusCode::NOT_FOUND

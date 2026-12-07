@@ -1,13 +1,53 @@
 {% extends "base.html" %}
 {% block title %}calenDAr · Log in{% endblock %}
+{% block body_class %}board{% endblock %}
 {% block content %}
-<main class="login">
-  <h1>calenDAr</h1>
-  <form method="post" action="/login">
-    <label for="pin">PIN</label>
-    <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password" required autofocus>
+<main class="gate">
+  <div class="bar"><span class="brand">calenDAr</span><span>Gate 01</span></div>
+  <h1>Enter PIN</h1>
+
+  <form method="post" action="/login" class="gate-form">
+    {#- The real field: typing, paste and password managers work as usual.
+        It sits invisibly over the slots, so tapping them focuses it. -#}
+    <div class="slots-wrap">
+      <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password"
+             required autofocus aria-label="PIN" class="pin-input">
+      <div class="slots" id="slots" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    </div>
     {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
-    <button type="submit">Log in</button>
+
+    <div class="keypad">
+      {% for k in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] %}
+      <button type="button" data-key="{{ k }}">{{ k }}</button>
+      {% endfor %}
+      <button type="button" data-key="del" class="quiet-key" aria-label="Delete">⌫</button>
+      <button type="button" data-key="0">0</button>
+      <button type="submit" class="go" aria-label="Log in">→</button>
+    </div>
   </form>
 </main>
+<script>
+  // Keypad + split-flap slots mirror the real input.
+  (() => {
+    const pin = document.getElementById("pin");
+    const slots = document.getElementById("slots");
+    function draw() {
+      const n = pin.value.length;
+      while (slots.children.length < Math.max(4, n + 1)) slots.appendChild(document.createElement("span"));
+      while (slots.children.length > Math.max(4, n + 1)) slots.lastChild.remove();
+      [...slots.children].forEach((s, i) => {
+        s.textContent = i < n ? "•" : "";
+        s.classList.toggle("current", i === n);
+      });
+    }
+    document.querySelectorAll(".keypad [data-key]").forEach((b) =>
+      b.addEventListener("click", () => {
+        pin.value = b.dataset.key === "del" ? pin.value.slice(0, -1) : pin.value + b.dataset.key;
+        draw();
+      })
+    );
+    pin.addEventListener("input", draw);
+    draw();
+  })();
+</script>
 {% endblock %}
