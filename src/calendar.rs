@@ -20,7 +20,7 @@ pub struct Event {
 }
 
 /// Local midnight of `date`, as UTC.
-fn local_midnight(date: NaiveDate) -> DateTime<Utc> {
+pub(crate) fn local_midnight(date: NaiveDate) -> DateTime<Utc> {
     local_to_utc(date.and_hms_opt(0, 0, 0).expect("midnight exists"))
 }
 

@@ -1,4 +1,7 @@
 mod calendar;
+// Used by the admin pages and TV panels from #23 / #24 on; tests until then.
+#[allow(dead_code)]
+mod tasks;
 mod tv;
 
 use std::{env, str::FromStr};
