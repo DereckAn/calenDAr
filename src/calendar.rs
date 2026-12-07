@@ -25,7 +25,7 @@ pub(crate) fn local_midnight(date: NaiveDate) -> DateTime<Utc> {
 }
 
 /// A wall-clock time in the laptop's time zone (TZ), as UTC.
-fn local_to_utc(naive: NaiveDateTime) -> DateTime<Utc> {
+pub(crate) fn local_to_utc(naive: NaiveDateTime) -> DateTime<Utc> {
     Local
         .from_local_datetime(&naive)
         .earliest()

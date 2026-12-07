@@ -1,0 +1,13 @@
+{
+  "name": "calenDAr",
+  "short_name": "calenDAr",
+  "description": "Plan my day; the TV shows it.",
+  "start_url": "/admin",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
