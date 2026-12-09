@@ -357,6 +357,18 @@ p { color: var(--muted); }
 .swatch { width: 0.9rem; height: 0.9rem; justify-self: center; }
 .row.off .swatch { opacity: 0.35; }
 .row.off .name { text-decoration: none; }
+
+/* Review history (#40). */
+.history .row { grid-template-columns: 3.6rem minmax(0, 1fr) auto; }
+.review-items { margin-top: 1rem; }
+.review-items .row { grid-template-columns: 2rem minmax(0, 1fr) auto; align-items: start; }
+.review-items .swatch { margin-top: 0.8rem; }
+.review-items .tag { margin-top: 0.55rem; }
+.review-items .name em { display: block; margin-top: 0.3rem; font-size: 13px; font-style: normal; color: var(--b-fg); }
+.review-items .name q { display: block; margin-top: 0.3rem; font-size: 12px; color: var(--b-muted); white-space: pre-wrap; }
+.verdict { margin: 1rem 0 0; padding: 0.75rem 0.9rem; border: 1px solid var(--amber); color: var(--amber); font-size: 15px; line-height: 1.4; }
+.verdict.muted { border-color: var(--b-line); color: var(--b-muted); font-size: 13px; }
+.hint { margin: 0.5rem 0 0; font-size: 12px; color: var(--b-dim); }
 .edit fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
 .edit legend { padding: 0; font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--b-dim); }
 .segs.days { grid-template-columns: repeat(7, minmax(0, 1fr)); }
@@ -558,6 +570,48 @@ p { color: var(--muted); }
 .segs-bar i.lit { background: var(--amber); }
 .study { flex: 1; }
 
+/* Evening review (#40): from DAY_REVIEW_AT it takes the place of the board, the side column and the strip. */
+.tv-grid:has(.tv-review:not([hidden])) :is(.tv-board, .tv-side, .strip) { display: none; }
+.tv-review { grid-area: board / board / side / side; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.tv-review-head { display: flex; align-items: baseline; gap: 1.2em; margin-bottom: 0.5em; }
+.tv-review-head h2 { margin: 0; font-size: 0.8em; font-weight: 500; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); }
+.tv-review-head span { font-size: 0.8em; color: var(--b-muted); }
+.tv-review-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 3vw; }
+.tv-review-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.tv-review .tv-cols { grid-template-columns: 0.55em minmax(0, 1fr) auto; gap: 0 0.8em; }
+.tv-review-items { list-style: none; margin: 0; padding: 0; min-height: 0; overflow: hidden; }
+.tv-ritem {
+  display: grid;
+  grid-template-columns: 0.55em minmax(0, 1fr) auto;
+  gap: 0 0.8em;
+  align-items: center;
+  padding: 0.12em 0;
+  border-bottom: 0.15vh solid var(--b-row);
+  font-size: 0.74em;
+}
+.tv-ritem > i { width: 0.6em; height: 0.6em; }
+.tv-ritem .name { line-height: 1.15; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-ritem .name small { margin-left: 0.8em; font-size: 0.8em; color: var(--b-dim); }
+.tv-ritem .name em {
+  display: block;
+  font-style: normal;
+  font-size: 0.85em;
+  color: var(--b-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tv-ritem .tag { font-size: 0.85em; }
+.tv-ritem.landed .name { color: var(--b-fg); }
+.tv-verdict {
+  margin-top: 0.5em !important;
+  padding: 0.4em 0.7em;
+  border: 0.15vh solid var(--amber);
+  color: var(--amber);
+  font-size: 0.85em;
+  line-height: 1.3;
+}
+.tv-verdict.muted { border-color: var(--b-line); color: var(--b-muted); }
+
 /* Day strip: hour labels over a thin track with blocks and the now marker. */
 .strip { grid-area: strip; }
 .strip-hours { position: relative; height: 1.2em; }
@@ -620,4 +674,4 @@ p { color: var(--muted); }
   z-index: 2;
 }
 
-.stale[hidden], .all-day[hidden], .strip-now[hidden], .tv-doing[hidden], .tv-routine[hidden] { display: none; }
+.stale[hidden], .all-day[hidden], .strip-now[hidden], .tv-doing[hidden], .tv-routine[hidden], .tv-review[hidden] { display: none; }

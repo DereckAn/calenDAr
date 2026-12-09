@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · Review {{ date }}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% macro group(title, items) %}
+{% if !items.is_empty() %}
+<section class="group">
+  <h2>{{ title }}</h2>
+  <ul class="rows review-items">
+    {% for i in items %}
+    <li class="row">
+      <span class="swatch" style="background: {{ i.color.as_deref().unwrap_or("transparent") }}" aria-hidden="true"></span>
+      <div class="name">{{ i.name }}{% if !i.meta.is_empty() %}<small>{{ i.meta }}</small>{% endif %}
+        {%- if let Some(l) = i.line %}<em>{{ l }}</em>{% endif %}
+        {%- for n in i.notes %}<q>{{ n }}</q>{% endfor %}</div>
+      <span class="tag {{ i.status.class() }}">{{ i.status.label() }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endmacro %}
+
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin/history">← History</a><span>{{ label }}</span></div>
+  <h1 class="edit-title">Day review</h1>
+
+  {% if let Some(r) = review %}
+  <p class="block-meta">{{ r.totals() }}</p>
+
+  {% if let Some(v) = r.verdict() %}
+  <p class="verdict">{{ v }}</p>
+  {% else if let Some(n) = r.note() %}
+  <p class="verdict muted">{{ n }}</p>
+  {% endif %}
+
+  {% call group("Routine", r.blocks()) %}{% endcall %}
+  {% call group("Tasks", r.tasks()) %}{% endcall %}
+  {% else %}
+  <p class="empty-board">No review for this day yet.</p>
+  {% endif %}
+
+  <form method="post" action="/admin/history/{{ date }}/review" class="run">
+    <button type="submit" class="go">{% if review.is_some() %}Regenerate{% else %}Review this day{% endif %}</button>
+  </form>
+  <p class="hint">{% if ai %}Rebuilds the stats from what's logged now and asks Claude again. Takes up to a minute.{% else %}Rebuilds the stats. Set ANTHROPIC_API_KEY for a written review.{% endif %}</p>
+</main>
+{% endblock %}

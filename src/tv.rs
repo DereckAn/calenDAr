@@ -8,6 +8,7 @@ use chrono::{Local, NaiveDate, TimeZone};
 
 use crate::admin::{Status, board_status, board_time};
 use crate::calendar::{Event, local_midnight};
+use crate::review::Review;
 use crate::routine;
 use crate::tasks::{Doing, Progress, Task};
 
@@ -426,6 +427,7 @@ pub struct Panels {
     pub rows: Vec<Row>,
     pub more: usize,
     pub projects: Vec<ProjectBar>,
+    pub review: Option<Review>,
 }
 
 /// Unix seconds -> "HH:MM" in the laptop's time zone.
@@ -444,6 +446,8 @@ pub struct Today {
     pub doing: Option<Doing>,
     /// Today's active routine blocks.
     pub routine: Vec<routine::Block>,
+    /// Today's end-of-day review, in the evening (#40).
+    pub review: Option<Review>,
 }
 
 impl Panels {
@@ -455,6 +459,7 @@ impl Panels {
             projects,
             doing,
             routine,
+            review,
         } = today;
         let (events, tasks) = (events.as_slice(), tasks.as_slice());
         let midnight = local_midnight(date).timestamp();
@@ -493,6 +498,7 @@ impl Panels {
             rows,
             more,
             projects: projects.into_iter().map(ProjectBar::from).collect(),
+            review,
         }
     }
 }

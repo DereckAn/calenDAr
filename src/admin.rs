@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::{
     AppState, auth,
     calendar::local_to_utc,
-    page, routine, routine_admin,
+    page, review_admin, routine, routine_admin,
     tasks::{self, Edit, HORIZONS, Task},
 };
 
@@ -30,6 +30,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/tasks/{id}/start", post(start))
         .route("/stop", post(stop))
         .merge(routine_admin::routes())
+        .merge(review_admin::routes())
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn_with_state(state, auth::require_admin))
 }

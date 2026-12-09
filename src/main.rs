@@ -1,6 +1,9 @@
 mod admin;
 mod auth;
 mod calendar;
+mod claude;
+mod review;
+mod review_admin;
 mod routine;
 mod routine_admin;
 mod tasks;
@@ -29,6 +32,10 @@ struct AppState {
     day: DayRange,
     /// None when ADMIN_PIN is empty: admin pages are off.
     admin: Option<Arc<auth::Admin>>,
+    /// None when ANTHROPIC_API_KEY is empty: reviews show stats only.
+    ai: Option<Arc<claude::Claude>>,
+    /// When the end-of-day review is written and shown on the TV.
+    review_at: chrono::NaiveTime,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -69,9 +76,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         calendar::spawn_sync(pool.clone(), ics_urls);
     }
 
+    let review_at = chrono::NaiveTime::parse_from_str(&env_or("DAY_REVIEW_AT", "22:00"), "%H:%M")
+        .map_err(|e| format!("DAY_REVIEW_AT: {e}"))?;
+    let ai = claude::Claude::from_env(
+        &env_or("ANTHROPIC_API_KEY", ""),
+        &env_or("ANTHROPIC_MODEL", "claude-opus-5-5"),
+    )
+    .map(Arc::new);
+    if ai.is_none() {
+        println!("ANTHROPIC_API_KEY is empty: the day review shows stats only");
+    }
+    review::spawn(pool.clone(), ai.clone(), review_at);
+
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("calenDAr listening on http://{addr}");
-    axum::serve(listener, app(AppState { pool, day, admin })).await?;
+    let state = AppState {
+        pool,
+        day,
+        admin,
+        ai,
+        review_at,
+    };
+    axum::serve(listener, app(state)).await?;
     Ok(())
 }
 
@@ -138,7 +164,14 @@ async fn page(t: impl Template) -> Response {
 
 /// Today's events, tasks and projects for the TV.
 async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
-    let date = chrono::Local::now().date_naive();
+    let local = chrono::Local::now();
+    let date = local.date_naive();
+    // The evening review replaces the board from DAY_REVIEW_AT to midnight.
+    let review = if local.time() >= s.review_at {
+        review::get(&s.pool, date).await?
+    } else {
+        None
+    };
     let events = calendar::today(&s.pool).await?;
     let tasks = tasks::today(&s.pool, date).await?;
     let projects = tasks::progress(&s.pool).await?;
@@ -154,6 +187,7 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
             projects,
             doing,
             routine,
+            review,
         },
     ))
 }
@@ -198,6 +232,9 @@ mod tests {
             pool: connect("sqlite::memory:").await.unwrap(),
             day: DayRange::parse("06:00", "23:00").unwrap(),
             admin: admin.then(|| Arc::new(auth::Admin::new("2468", SECRET).unwrap())),
+            ai: None,
+            // Always evening, so a stored review shows on the TV.
+            review_at: chrono::NaiveTime::MIN,
         }
     }
 
@@ -242,6 +279,7 @@ mod tests {
             r#"id="projects""#,
             r#"id="routine-blocks""#,
             r#"id="routine""#,
+            r#"id="review""#,
         ] {
             assert!(panels.contains(id), "panels fragment is missing {id}");
             assert!(tv.contains(id), "full page is missing {id}");
@@ -471,6 +509,89 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert!(tasks::get(&s.pool, 1).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn day_review() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let today = chrono::Local::now().date_naive();
+        assert_eq!(
+            send(&s, get("/admin/history")).await.0,
+            StatusCode::SEE_OTHER
+        );
+
+        // No review yet: the TV keeps its board, History offers one.
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(panels.contains(r#"id="review" aria-label="Today's review" hidden"#));
+        let page = send(&s, authed(get("/admin/history"), &c)).await.2;
+        assert!(page.contains("Review today now") && page.contains("No reviews yet"));
+
+        // A block timed and noted, a task landed with a note.
+        let block = "name=Reading&color=%2300aaff&mon=on&tue=on&wed=on&thu=on&fri=on&sat=on&sun=on\
+                     &start_time=00:00&duration=1440&active=on";
+        send(&s, authed(post_form("/admin/routine", block), &c)).await;
+        send(&s, authed(post_form("/admin/blocks/1/start", ""), &c)).await;
+        send(&s, authed(post_form("/admin/stop", ""), &c)).await;
+        send(
+            &s,
+            authed(post_form("/admin/blocks/1/note", "text=Two+chapters"), &c),
+        )
+        .await;
+        send(
+            &s,
+            authed(post_form("/admin/tasks", "title=Ship+review"), &c),
+        )
+        .await;
+        send(
+            &s,
+            authed(post_form("/admin/tasks/1/toggle", "text=Done+at+last"), &c),
+        )
+        .await;
+
+        let (status, headers, _) = send(
+            &s,
+            authed(post_form(&format!("/admin/history/{today}/review"), ""), &c),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers["location"],
+            format!("/admin/history/{today}").as_str()
+        );
+        let page = send(&s, authed(get(&format!("/admin/history/{today}")), &c))
+            .await
+            .2;
+        for want in [
+            "Reading",
+            "Two chapters",
+            "Ship review",
+            "Done at last",
+            "1 of 1 tasks landed",
+            "Set ANTHROPIC_API_KEY for a written review.",
+            "Regenerate",
+        ] {
+            assert!(page.contains(want), "{want} missing: {page}");
+        }
+        let page = send(&s, authed(get("/admin/history"), &c)).await.2;
+        assert!(!page.contains("Review today now") && page.contains("STATS"));
+
+        // In the evening the TV shows it in place of the board.
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(panels.contains(r#"id="review" aria-label="Today's review">"#));
+        assert!(panels.contains("Reading") && panels.contains("1 of 1 tasks landed"));
+        let tv = send(&s, get("/tv")).await.2;
+        assert!(tv.contains(r#"class="tv-review""#));
+
+        // Only real dates up to today.
+        for path in ["/admin/history/2999-01-01", "/admin/history/nope"] {
+            assert_eq!(
+                send(&s, authed(get(path), &c)).await.0,
+                StatusCode::NOT_FOUND
+            );
+            let post = post_form(&format!("{path}/review"), "");
+            assert_eq!(send(&s, authed(post, &c)).await.0, StatusCode::NOT_FOUND);
+        }
     }
 
     #[tokio::test]

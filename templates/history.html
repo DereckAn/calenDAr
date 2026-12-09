@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · History{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin">← Departures</a><span>Day reviews</span></div>
+  <div class="title-row">
+    <h1>History</h1>
+  </div>
+
+  {% if let Some(d) = today %}
+  <form method="post" action="/admin/history/{{ d }}/review" class="run">
+    <button type="submit" class="go">Review today now</button>
+  </form>
+  {% endif %}
+
+  {% if reviews.is_empty() %}
+  <p class="empty-board">No reviews yet. Each night at DAY_REVIEW_AT the day is reviewed and kept here.</p>
+  {% else %}
+  <ul class="rows history">
+    {% for r in reviews %}
+    <li class="row">
+      <a href="/admin/history/{{ r.date }}">
+        <span class="t">{{ r.date.format("%d %b") }}</span>
+        <span class="name">{{ r.date.format("%A") }}<small>{{ r.totals() }}</small></span>
+      </a>
+      {% if r.verdict().is_some() %}<span class="tag landed">REVIEWED</span>{% else %}<span class="tag standby">STATS</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</main>
+{% endblock %}

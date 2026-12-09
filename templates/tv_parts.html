@@ -72,3 +72,35 @@
   {% endfor %}
 </section>
 {% endmacro %}
+
+{% macro review_items(title, items) %}
+<div class="tv-review-col">
+  <div class="tv-cols" aria-hidden="true"><span></span><span>{{ title }}</span><span>Status</span></div>
+  <ol class="tv-review-items">
+    {% for i in items %}
+    <li class="tv-ritem {{ i.status.class() }}">
+      <i style="background: {{ i.color.as_deref().unwrap_or("transparent") }}" aria-hidden="true"></i>
+      <span class="name">{{ i.name }}{% if !i.meta.is_empty() %}<small>{{ i.meta }}</small>{% endif %}
+        {%- if let Some(l) = i.line %}<em>{{ l }}</em>{% endif %}</span>
+      <span class="tag {{ i.status.class() }}">{{ i.status.label() }}</span>
+    </li>
+    {% else %}
+    <li class="tv-empty">None today</li>
+    {% endfor %}
+  </ol>
+</div>
+{% endmacro %}
+
+{% macro review(review) %}
+<section class="tv-review" id="review" aria-label="Today's review"{% if review.is_none() %} hidden{% endif %}>
+  {% if let Some(r) = review %}
+  <header class="tv-review-head"><h2>Today's review</h2><span>{{ r.totals() }}</span></header>
+  <div class="tv-review-cols">
+    {% call review_items("Routine", r.blocks()) %}{% endcall %}
+    {% call review_items("Tasks", r.tasks()) %}{% endcall %}
+  </div>
+  {% if let Some(v) = r.verdict() %}<p class="tv-verdict">{{ v }}</p>
+  {% else if let Some(n) = r.note() %}<p class="tv-verdict muted">{{ n }}</p>{% endif %}
+  {% endif %}
+</section>
+{% endmacro %}
