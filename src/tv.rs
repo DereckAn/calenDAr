@@ -1,12 +1,14 @@
 //! The TV screen as a departures board (#71): split-flap clock, a row per
 //! event or task with a live status, a thin day strip, what I'm doing now
-//! with its timer (#25), projects and the study card.
+//! with its timer (#25), today's routine blocks (#38), projects and the
+//! study card.
 
 use askama::Template;
 use chrono::{Local, NaiveDate, TimeZone};
 
 use crate::admin::{Status, board_status, board_time};
 use crate::calendar::{Event, local_midnight};
+use crate::routine;
 use crate::tasks::{Doing, Progress, Task};
 
 /// The part of the day the strip shows, in minutes after midnight.
@@ -63,6 +65,8 @@ fn parse_hhmm(s: &str) -> Result<u32, String> {
 /// overlapping blocks share the height in lanes (`lane_pct` / `lane_len_pct`).
 #[derive(Debug, PartialEq)]
 pub struct Block {
+    /// Index of the item it came from.
+    pub key: usize,
     pub title: String,
     pub time: String,
     pub start_pct: f32,
@@ -79,17 +83,22 @@ const MIN_MINUTES: u32 = 15;
 /// Overlapping items share the height in lanes.
 pub fn layout(day: DayRange, items: &[(String, String, i64, i64)]) -> Vec<Block> {
     let span = (day.end - day.start) as f32;
-    let mut visible: Vec<(&str, &str, u32, u32)> =
-        items
-            .iter()
-            .filter_map(|(title, time, s, e)| {
-                let s = (*s).clamp(day.start as i64, day.end as i64) as u32;
-                let e = (*e).clamp(day.start as i64, day.end as i64) as u32;
-                (s < day.end && e > day.start || s == e && s > day.start && s < day.end)
-                    .then_some((title.as_str(), time.as_str(), s, e.max(s + MIN_MINUTES)))
-            })
-            .collect();
-    visible.sort_by_key(|v| (v.2, v.3));
+    let mut visible: Vec<(usize, &str, &str, u32, u32)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(key, (title, time, s, e))| {
+            let s = (*s).clamp(day.start as i64, day.end as i64) as u32;
+            let e = (*e).clamp(day.start as i64, day.end as i64) as u32;
+            (s < day.end && e > day.start || s == e && s > day.start && s < day.end).then_some((
+                key,
+                title.as_str(),
+                time.as_str(),
+                s,
+                e.max(s + MIN_MINUTES),
+            ))
+        })
+        .collect();
+    visible.sort_by_key(|v| (v.3, v.4));
 
     let mut blocks = Vec::with_capacity(visible.len());
     let (mut lanes, mut cluster, mut cluster_end): (Vec<u32>, Vec<(usize, usize)>, u32) =
@@ -100,7 +109,7 @@ pub fn layout(day: DayRange, items: &[(String, String, i64, i64)]) -> Vec<Block>
             blocks[i].lane_pct = lane as f32 * 100.0 / lanes as f32;
         }
     };
-    for (title, time, s, e) in visible {
+    for (key, title, time, s, e) in visible {
         if s >= cluster_end {
             finish(&mut blocks, &mut cluster, lanes.len());
             lanes.clear();
@@ -118,6 +127,7 @@ pub fn layout(day: DayRange, items: &[(String, String, i64, i64)]) -> Vec<Block>
         cluster.push((blocks.len(), lane));
         cluster_end = cluster_end.max(e);
         blocks.push(Block {
+            key,
             title: title.to_string(),
             time: time.to_string(),
             start_pct: (s - day.start) as f32 * 100.0 / span,
@@ -277,6 +287,92 @@ pub fn board(events: &[Event], tasks: &[Task], date: NaiveDate, now: i64) -> (Ve
     (rows, more)
 }
 
+/// A routine block on the strip's own track (#38): its color, dimmed when a
+/// calendar event takes the same time, lit while it runs.
+#[derive(Debug, PartialEq)]
+pub struct RoutineBlock {
+    pub block: Block,
+    pub color: String,
+    pub dimmed: bool,
+    pub now: bool,
+}
+
+/// The routine box: the block running now (counting down to its end), or
+/// else the next one today (counting down to its start).
+#[derive(Debug, PartialEq)]
+pub struct RoutineNow {
+    pub name: String,
+    pub color: String,
+    pub project: Option<String>,
+    /// "18:00–19:00"
+    pub time: String,
+    pub running: bool,
+    /// Unix seconds: the end while running, else the start.
+    pub until: i64,
+}
+
+/// Today's blocks on the strip, and the one to show in the routine box.
+/// `blocks` are today's active blocks (`routine::for_weekday`).
+pub fn routine_today(
+    day: DayRange,
+    date: NaiveDate,
+    now: i64,
+    blocks: &[routine::Block],
+    events: &[Event],
+) -> (Vec<RoutineBlock>, Option<RoutineNow>) {
+    let midnight = local_midnight(date).timestamp();
+    let spans: Vec<(&routine::Block, i64, i64)> = blocks
+        .iter()
+        .filter_map(|b| b.times_on(date).map(|(s, e)| (b, s, e)))
+        .collect();
+    let items: Vec<_> = spans
+        .iter()
+        .map(|(b, s, e)| {
+            (
+                b.name.clone(),
+                format!("{}–{}", hhmm(*s), hhmm(*e)),
+                (s - midnight) / 60,
+                (e - midnight) / 60,
+            )
+        })
+        .collect();
+    let strip = layout(day, &items)
+        .into_iter()
+        .map(|block| {
+            let (b, s, e) = spans[block.key];
+            RoutineBlock {
+                color: b.color.clone(),
+                dimmed: events
+                    .iter()
+                    .any(|ev| !ev.all_day && ev.start < e && s < ev.end),
+                now: s <= now && now < e,
+                block,
+            }
+        })
+        .collect();
+    let pick = |(b, s, e): &(&routine::Block, i64, i64), running: bool| RoutineNow {
+        name: b.name.clone(),
+        color: b.color.clone(),
+        project: b.project.clone(),
+        time: format!("{}–{}", hhmm(*s), hhmm(*e)),
+        running,
+        until: if running { *e } else { *s },
+    };
+    let current = spans
+        .iter()
+        .filter(|(_, s, e)| *s <= now && now < *e)
+        .min_by_key(|(_, _, e)| *e)
+        .map(|sp| pick(sp, true))
+        .or_else(|| {
+            spans
+                .iter()
+                .filter(|(_, s, _)| *s > now)
+                .min_by_key(|(_, s, _)| *s)
+                .map(|sp| pick(sp, false))
+        });
+    (strip, current)
+}
+
 /// Segments in a project's progress bar.
 pub const SEGMENTS: i64 = 10;
 
@@ -325,6 +421,8 @@ pub struct Panels {
     pub all_day: Vec<String>,
     pub doing: Option<Doing>,
     pub blocks: Vec<Block>,
+    pub routine: Vec<RoutineBlock>,
+    pub routine_now: Option<RoutineNow>,
     pub rows: Vec<Row>,
     pub more: usize,
     pub projects: Vec<ProjectBar>,
@@ -338,17 +436,27 @@ fn hhmm(ts: i64) -> String {
         .map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
+/// What the TV shows, as read from the database.
+pub struct Today {
+    pub events: Vec<Event>,
+    pub tasks: Vec<Task>,
+    pub projects: Vec<Progress>,
+    pub doing: Option<Doing>,
+    /// Today's active routine blocks.
+    pub routine: Vec<routine::Block>,
+}
+
 impl Panels {
     /// Today is `date`; `now` in Unix seconds.
-    pub fn new(
-        day: DayRange,
-        date: NaiveDate,
-        now: i64,
-        events: &[Event],
-        tasks: &[Task],
-        projects: Vec<Progress>,
-        doing: Option<Doing>,
-    ) -> Self {
+    pub fn new(day: DayRange, date: NaiveDate, now: i64, today: Today) -> Self {
+        let Today {
+            events,
+            tasks,
+            projects,
+            doing,
+            routine,
+        } = today;
+        let (events, tasks) = (events.as_slice(), tasks.as_slice());
         let midnight = local_midnight(date).timestamp();
         // ponytail: minutes = seconds since midnight / 60, off by an hour on DST
         // switch days (Mexico has none); use wall-clock times if that matters.
@@ -371,6 +479,7 @@ impl Panels {
             Some(item(&t.title, s, s + t.duration_min.unwrap_or(0) * 60))
         }));
         let (rows, more) = board(events, tasks, date, now);
+        let (routine, routine_now) = routine_today(day, date, now, &routine, events);
         Self {
             all_day: events
                 .iter()
@@ -379,6 +488,8 @@ impl Panels {
                 .collect(),
             doing,
             blocks: layout(day, &timed),
+            routine,
+            routine_now,
             rows,
             more,
             projects: projects.into_iter().map(ProjectBar::from).collect(),
@@ -629,6 +740,78 @@ mod tests {
         let tag = |now| board(&events, &[], date(), now).0[0].tag;
         assert_eq!(tag(at(11, 59)), Tag::Next);
         assert_eq!(tag(at(12, 0)), Tag::Landed);
+    }
+
+    fn rblock(name: &str, start: &str, minutes: i64) -> routine::Block {
+        routine::Block {
+            id: 0,
+            name: name.into(),
+            color: "#00aaff".into(),
+            weekdays: "tue".into(),
+            start_time: start.into(),
+            duration_min: minutes,
+            project_id: None,
+            topic_id: None,
+            active: true,
+            project: Some("calenDAr".into()),
+        }
+    }
+
+    #[test]
+    fn routine_on_the_strip_and_in_the_box() {
+        let day = DayRange::parse("06:00", "23:00").unwrap();
+        let blocks = [
+            rblock("Reading", "06:30", 60),
+            rblock("Gym", "07:30", 90),
+            rblock("Projects", "09:00", 180),
+            rblock("Rust", "18:00", 60),
+        ];
+        let events = [
+            event("Standup", at(9, 0), at(9, 15), false),
+            event("Holiday", at(0, 0), at(24, 0), true),
+        ];
+        let at_8 = at(8, 0);
+        let (strip, now) = routine_today(day, date(), at_8, &blocks, &events);
+        let flags: Vec<_> = strip
+            .iter()
+            .map(|r| (r.block.title.as_str(), r.dimmed, r.now))
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                ("Reading", false, false),
+                ("Gym", false, true),
+                ("Projects", true, false), // Standup takes 09:00-09:15
+                ("Rust", false, false),
+            ],
+            "all-day events don't dim"
+        );
+        assert_eq!(strip[1].block.time, "07:30–09:00");
+        assert_eq!(
+            now,
+            Some(RoutineNow {
+                name: "Gym".into(),
+                color: "#00aaff".into(),
+                project: Some("calenDAr".into()),
+                time: "07:30–09:00".into(),
+                running: true,
+                until: at(9, 0),
+            })
+        );
+
+        // Between blocks: the next one, counting down to its start.
+        let now = routine_today(day, date(), at(12, 30), &blocks, &events).1;
+        let now = now.unwrap();
+        assert_eq!(
+            (now.name.as_str(), now.running, now.until),
+            ("Rust", false, at(18, 0))
+        );
+        // Ends exactly at 19:00: nothing left after that.
+        assert!(
+            routine_today(day, date(), at(19, 0), &blocks, &events)
+                .1
+                .is_none()
+        );
     }
 
     #[test]

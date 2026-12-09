@@ -30,6 +30,25 @@
 </div>
 {% endmacro %}
 
+{% macro routine_blocks(routine) %}
+<div class="strip-blocks" id="routine-blocks">
+  {% for r in routine %}
+  <div class="strip-rblock{% if r.dimmed %} dim{% endif %}{% if r.now %} now{% endif %}" title="{{ r.block.title }} {{ r.block.time }}" style="--c: {{ r.color }}; left: {{ "{:.3}"|format(r.block.start_pct) }}%; width: {{ "{:.3}"|format(r.block.len_pct) }}%; top: {{ "{:.3}"|format(r.block.lane_pct) }}%; height: {{ "{:.3}"|format(r.block.lane_len_pct) }}%"><span>{{ r.block.title }}</span></div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro routine_now(routine_now) %}
+<section class="tv-side-box tv-routine" id="routine"{% if routine_now.is_none() %} hidden{% endif %}>
+  {% if let Some(r) = routine_now %}
+  <h2>Routine · {% if r.running %}now{% else %}next{% endif %}</h2>
+  <p class="tv-routine-name"><i style="background: {{ r.color }}" aria-hidden="true"></i>{{ r.name }}</p>
+  <p class="tv-routine-meta">{{ r.time }}{% if let Some(p) = r.project %} · {{ p }}{% endif %}</p>
+  <p class="tv-routine-left">{% if r.running %}<span data-until="{{ r.until }}"></span> left{% else %}in <span data-until="{{ r.until }}"></span>{% endif %}</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
 {% macro doing(doing) %}
 <section class="tv-side-box tv-doing" id="doing"{% if doing.is_none() %} hidden{% endif %}>
   {% if let Some(d) = doing %}

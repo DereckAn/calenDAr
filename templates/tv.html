@@ -23,6 +23,7 @@
 
   <aside class="tv-side">
     {% call parts::doing(p.doing) %}{% endcall %}
+    {% call parts::routine_now(p.routine_now) %}{% endcall %}
     {% call parts::projects(p.projects) %}{% endcall %}
     <section class="tv-side-box study">
       <h2>Study</h2>
@@ -34,9 +35,15 @@
     <div class="strip-hours" aria-hidden="true">
       {% for h in hours %}<span style="left: {{ "{:.3}"|format(h.pct) }}%">{{ h.label }}</span>{% endfor %}
     </div>
-    <div class="strip-track">
-      {% for h in hours %}<i class="strip-tick" style="left: {{ "{:.3}"|format(h.pct) }}%"></i>{% endfor %}
-      {% call parts::blocks(p.blocks) %}{% endcall %}
+    <div class="strip-tracks">
+      <div class="strip-track strip-routine" aria-label="Routine">
+        {% for h in hours %}<i class="strip-tick" style="left: {{ "{:.3}"|format(h.pct) }}%"></i>{% endfor %}
+        {% call parts::routine_blocks(p.routine) %}{% endcall %}
+      </div>
+      <div class="strip-track" aria-label="Calendar and tasks">
+        {% for h in hours %}<i class="strip-tick" style="left: {{ "{:.3}"|format(h.pct) }}%"></i>{% endfor %}
+        {% call parts::blocks(p.blocks) %}{% endcall %}
+      </div>
       <div class="strip-now" id="strip-now" hidden></div>
     </div>
   </section>
@@ -84,7 +91,7 @@
       return m ? h + " h " + m + " min" : h + " h";
     }
 
-    // Countdowns next to BOARDING and NEXT. At zero the server must pick a new
+    // Countdowns next to BOARDING and NEXT, and in the routine box. At zero the server must pick a new
     // now/next, so refresh the panels (only after seeing it count down, so a
     // clock mismatch can't cause a refresh loop).
     function countdowns(t) {

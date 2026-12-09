@@ -16,11 +16,12 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use chrono::Datelike;
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use tv::{DayRange, Panels, TvPage, TvPanels};
+use tv::{DayRange, Panels, Today, TvPage, TvPanels};
 
 #[derive(Clone)]
 struct AppState {
@@ -142,14 +143,18 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
     let tasks = tasks::today(&s.pool, date).await?;
     let projects = tasks::progress(&s.pool).await?;
     let doing = tasks::doing(&s.pool).await?;
+    let routine = routine::for_weekday(&s.pool, date.weekday()).await?;
     Ok(Panels::new(
         s.day,
         date,
         now(),
-        &events,
-        &tasks,
-        projects,
-        doing,
+        Today {
+            events,
+            tasks,
+            projects,
+            doing,
+            routine,
+        },
     ))
 }
 
@@ -235,6 +240,8 @@ mod tests {
             r#"id="strip-blocks""#,
             r#"id="all-day""#,
             r#"id="projects""#,
+            r#"id="routine-blocks""#,
+            r#"id="routine""#,
         ] {
             assert!(panels.contains(id), "panels fragment is missing {id}");
             assert!(tv.contains(id), "full page is missing {id}");
@@ -536,6 +543,20 @@ mod tests {
             send(&s, authed(get("/admin/routine/99"), &c)).await.0,
             StatusCode::NOT_FOUND
         );
+
+        // The TV shows today's active blocks, and the one running now.
+        let today = routine::day_code(chrono::Local::now().weekday());
+        let form = format!(
+            "name=All+day&color=%2300aaff&{today}=on&start_time=00:00&duration=1440&active=on"
+        );
+        send(&s, authed(post_form("/admin/routine", &form), &c)).await;
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(
+            panels.contains("Routine · now") && panels.contains("All day"),
+            "{panels}"
+        );
+        assert!(panels.contains("strip-rblock") && panels.contains("--c: #00aaff"));
+        assert!(!panels.contains(">Swim<"), "paused blocks stay off the TV");
 
         // Delete.
         assert_eq!(

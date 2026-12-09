@@ -42,8 +42,6 @@ pub fn day_code(d: Weekday) -> &'static str {
 
 impl Block {
     /// Start and end on `date`, Unix seconds.
-    // ponytail: the TV reads this from #38.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn times_on(&self, date: NaiveDate) -> Option<(i64, i64)> {
         let t = NaiveTime::parse_from_str(&self.start_time, "%H:%M").ok()?;
         let start = local_to_utc(date.and_time(t)).timestamp();
@@ -56,8 +54,6 @@ const SELECT: &str = "SELECT b.id, b.name, b.color, b.weekdays, b.start_time, b.
         FROM routine_blocks b LEFT JOIN projects p ON p.id = b.project_id";
 
 /// Active blocks that repeat on `day`, by start time.
-// ponytail: the TV reads this from #38.
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn for_weekday(pool: &SqlitePool, day: Weekday) -> sqlx::Result<Vec<Block>> {
     sqlx::query_as::<_, Block>(sqlx::AssertSqlSafe(format!(
         "{SELECT}
