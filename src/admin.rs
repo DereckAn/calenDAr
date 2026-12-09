@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::{
     AppState, auth,
     calendar::local_to_utc,
-    page,
+    page, routine_admin,
     tasks::{self, Edit, HORIZONS, Task},
 };
 
@@ -29,6 +29,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/tasks/{id}/delete", post(delete))
         .route("/tasks/{id}/start", post(start))
         .route("/stop", post(stop))
+        .merge(routine_admin::routes())
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn_with_state(state, auth::require_admin))
 }
@@ -37,15 +38,15 @@ fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn server_error(e: sqlx::Error) -> Response {
+pub(crate) fn server_error(e: sqlx::Error) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
 }
 
-fn bad_request(msg: &str) -> Response {
+pub(crate) fn bad_request(msg: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         format!("{msg}. Go back and try again."),

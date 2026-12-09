@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · Routine{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin">← Departures</a><span>Every week</span></div>
+  <div class="title-row">
+    <h1>Routine</h1>
+    <a class="link" href="/admin/routine/new">+ Block</a>
+  </div>
+
+  {% if !overlaps.is_empty() %}
+  <section class="warn" aria-label="Overlapping blocks">
+    {% for o in overlaps %}<p>⚠ {{ o }}</p>{% endfor %}
+  </section>
+  {% endif %}
+
+  {% if blocks.is_empty() %}
+  <p class="empty-board">No blocks yet. Add one, or start from the example routine and change the times.</p>
+  <form method="post" action="/admin/routine/example" class="run">
+    <button type="submit" class="go">Load example routine</button>
+  </form>
+  {% else %}
+  <div class="cols" aria-hidden="true"><span></span><span>Start</span><span>Block</span><span>Days</span></div>
+  <ul class="rows">
+    {% for b in blocks %}
+    <li class="row{% if !b.active %} done off{% endif %}">
+      <span class="swatch" style="background: {{ b.color }}" aria-hidden="true"></span>
+      <a href="/admin/routine/{{ b.id }}">
+        <span class="t">{{ b.start_time }}</span>
+        <span class="name">{{ b.name }}<small>to {{ b.end_time() }} · {{ b.length() }}{% if let Some(p) = b.project %} · {{ p }}{% endif %}{% if !b.active %} · paused{% endif %}</small></span>
+      </a>
+      <span class="tag{% if !b.active %} standby{% else %} open{% endif %}">{{ b.days_label() }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</main>
+{% endblock %}

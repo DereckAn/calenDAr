@@ -2,6 +2,7 @@ mod admin;
 mod auth;
 mod calendar;
 mod routine;
+mod routine_admin;
 mod tasks;
 mod tv;
 
@@ -463,6 +464,98 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert!(tasks::get(&s.pool, 1).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn routine_from_the_phone() {
+        let s = state(true).await;
+        let c = login(&s).await;
+
+        // Behind the PIN like the rest of /admin.
+        assert_eq!(
+            send(&s, get("/admin/routine")).await.0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            send(&s, post_form("/admin/routine/example", "")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Empty: offers the example routine; loading it twice adds it once.
+        let (status, _, page) = send(&s, authed(get("/admin/routine"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Load example routine"));
+        for _ in 0..2 {
+            let (status, headers, _) =
+                send(&s, authed(post_form("/admin/routine/example", ""), &c)).await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+            assert_eq!(headers["location"], "/admin/routine");
+        }
+        let page = send(&s, authed(get("/admin/routine"), &c)).await.2;
+        assert_eq!(page.matches("Weekdays").count(), 6);
+        assert!(!page.contains("overlap"), "the example doesn't overlap");
+
+        // A new block that overlaps Gym (07:30-09:00) on Monday is warned about.
+        assert_eq!(
+            send(&s, authed(get("/admin/routine/new"), &c)).await.0,
+            StatusCode::OK
+        );
+        let form = "name=Swim&color=%2300aaff&mon=on&start_time=08:00&duration=30&active=on";
+        assert_eq!(
+            send(&s, authed(post_form("/admin/routine", form), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        let page = send(&s, authed(get("/admin/routine"), &c)).await.2;
+        assert!(page.contains("Gym and Swim overlap on Mon"), "{page}");
+
+        // Edit it: move it, pause it; paused blocks don't overlap.
+        let (status, _, edit) = send(&s, authed(get("/admin/routine/7"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(edit.contains(r#"value="Swim""#) && edit.contains(r#"name="mon" checked"#));
+        let form = "name=Swim&color=%2300aaff&sat=on&start_time=08:00&duration=30";
+        assert_eq!(
+            send(&s, authed(post_form("/admin/routine/7", form), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        let page = send(&s, authed(get("/admin/routine"), &c)).await.2;
+        assert!(page.contains("paused") && !page.contains("overlap"));
+
+        // Bad input is refused; missing blocks are 404.
+        let no_days = "name=Swim&color=%2300aaff&start_time=08:00&duration=30";
+        assert_eq!(
+            send(&s, authed(post_form("/admin/routine", no_days), &c))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(&s, authed(get("/admin/routine/99"), &c)).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Delete.
+        assert_eq!(
+            send(&s, authed(post_form("/admin/routine/7/delete", ""), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        assert!(
+            !send(&s, authed(get("/admin/routine"), &c))
+                .await
+                .2
+                .contains("Swim")
+        );
+        assert_eq!(
+            send(&s, authed(post_form("/admin/routine/7/delete", ""), &c))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

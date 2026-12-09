@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · {% if id.is_some() %}{{ name }}{% else %}New block{% endif %}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin/routine">← Routine</a><span>{% if let Some(id) = id %}Block {{ id }}{% else %}New block{% endif %}</span></div>
+  <h1 class="edit-title">{% if id.is_some() %}{{ name }}{% else %}New block{% endif %}</h1>
+
+  <form class="edit" method="post" action="/admin/routine{% if let Some(id) = id %}/{{ id }}{% endif %}">
+    <label>Name <input name="name" value="{{ name }}" required maxlength="80" autocomplete="off"></label>
+
+    <fieldset>
+      <legend>Days</legend>
+      <div class="segs days">
+        {% for d in days %}
+        <label><input type="checkbox" name="{{ d.code }}"{% if d.on %} checked{% endif %}><span>{{ d.label }}</span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <div class="pair">
+      <label>Starts <input type="time" name="start_time" value="{{ start_time }}" required></label>
+      <label>Minutes <input type="number" name="duration" value="{{ duration }}" min="1" max="1440" required inputmode="numeric"></label>
+    </div>
+
+    <div class="pair">
+      <label>Project
+        <select name="project">
+          <option value="">None</option>
+          {% for (pid, pname) in projects %}
+          <option value="{{ pid }}"{% if project_id == Some(**pid) %} selected{% endif %}>{{ pname }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Color <input type="color" name="color" value="{{ color }}"></label>
+    </div>
+
+    <label class="check"><input type="checkbox" name="active"{% if active %} checked{% endif %}> Active <small>untick to pause it without deleting</small></label>
+
+    <button type="submit" class="go">Save</button>
+  </form>
+
+  {% if let Some(id) = id %}
+  <div class="edit-actions">
+    <form method="post" action="/admin/routine/{{ id }}/delete" onsubmit="return confirm('Delete this block?')">
+      <button type="submit" class="ghost danger">Delete</button>
+    </form>
+  </div>
+  {% endif %}
+</main>
+{% endblock %}

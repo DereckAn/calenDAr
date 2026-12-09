@@ -6,7 +6,10 @@
   <div class="bar"><span>{{ date }}</span><span class="amber" id="clock">{{ clock }}</span></div>
   <div class="title-row">
     <h1>Departures</h1>
-    <form method="post" action="/logout"><button type="submit" class="link">Log out</button></form>
+    <span class="title-links">
+      <a class="link" href="/admin/routine">Routine</a>
+      <form method="post" action="/logout"><button type="submit" class="link">Log out</button></form>
+    </span>
   </div>
 
   {% if let Some(d) = doing %}
