@@ -1,4 +1,5 @@
 {%- import "tv_parts.html" as parts -%}
-{% call parts::events(p.events) %}{% endcall %}
 {% call parts::all_day(p.all_day) %}{% endcall %}
-{% call parts::now_next(p.now, p.next) %}{% endcall %}
+{% call parts::rows(p.rows, p.more) %}{% endcall %}
+{% call parts::blocks(p.blocks) %}{% endcall %}
+{% call parts::projects(p.projects) %}{% endcall %}

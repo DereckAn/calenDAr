@@ -70,7 +70,7 @@ flowchart LR
 
 | Piece | Job |
 |---|---|
-| **/tv** | Read-only display page in the kiosk. Clock, timeline (events + routine blocks + tasks), now/next, projects, study card, evening review. Clock, date and the red now-line run from the laptop's clock in a small inline script; the same script fetches `/tv/panels` every 30 s and swaps each panel by `id`. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
+| **/tv** | Read-only display page in the kiosk, styled as a **departures board** (#71). Split-flap clock and date; a row per event and task for today (time, activity, status: LANDED, DELAYED, BOARDING n min, NEXT n min, ON TIME, READY; up to 8 rows, landed ones make room first); a thin day strip (`DAY_START`–`DAY_END`) with events and scheduled tasks as blocks; projects with segmented done/total bars; study card. Later: routine blocks, evening review. Clock, date and the strip's now marker run from the laptop's clock in a small inline script; the same script fetches `/tv/panels` every 30 s and swaps each panel by `id`. Layout sized in `vh` (1em = 32 px at 1080p) inside 5% overscan margins. |
 | **/admin** | Phone and laptop pages behind a PIN. Today: quick add with a horizon (Today / This week / This month / Someday), lists grouped Today / Upcoming / This week / This month / Someday, tap the circle to complete, a page per task to edit title, time, estimate, deadline, project (typed; new names create the project) and notes, or delete it (#23). Plain HTML forms: post, then redirect. Styled as a **departures board** (#70): tasks are rows with a time column and a status (BOARDING, ON TIME, DELAYED, LANDED, READY, SCHEDULED, STANDBY); the login is a PIN keypad with split-flap slots. Installable on the phone's home screen (`/manifest.webmanifest`, public). Later: edit routine, topics, cards. Plan views for the day, week and month, with "Plan my day / week / month" (Claude suggests, I accept). Start/stop "doing now" (task or block) and log what I did. Rate study cards. Review history. |
 | **/login, /logout** | PIN form → signed session cookie (30 days); logout clears it (#22). |
 | **/api** | `/api/health` (checks the DB). Data-changing routes live under `/admin` behind the PIN. |
@@ -109,7 +109,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/login`, `/admin`, `/api/health`, static files) and a router test. `src/tv.rs` has the TV page, the timeline's hour range (`DAY_START` / `DAY_END`) and the event layout (positions, side-by-side lanes for overlaps). `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/admin.rs` has the admin pages and their form validation. `src/tasks.rs` has the task model and its queries: today, upcoming, by horizon, create, edit (finds or creates the project), toggle done, delete. `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/login`, `/admin`, `/api/health`, static files) and a router test. `src/tv.rs` has the TV page: the board rows and their statuses, the day strip's hour range (`DAY_START` / `DAY_END`) and block layout (positions, stacked lanes for overlaps), and the project bars. `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/admin.rs` has the admin pages and their form validation. `src/tasks.rs` has the task model and its queries: today, upcoming, by horizon, project progress, create, edit (finds or creates the project), toggle done, delete. `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -118,7 +118,7 @@ Cargo.toml
 src/
   main.rs            # config, migrations, start server + background tasks
   db.rs              # sqlx pool + queries
-  tv.rs              # /tv page, timeline range; /tv/panels later
+  tv.rs              # /tv page and /tv/panels: board rows, day strip, projects
   admin.rs           # phone/laptop pages + write routes (behind auth.rs)
   auth.rs            # PIN login, session cookie, /admin guard
   calendar.rs        # ICS fetch, parse + expand, store, today's events
@@ -257,7 +257,7 @@ Still to come: #36 (routine and review, adds `block_id` to `TIME_ENTRY`) and #26
 
 ## 6. Key flows
 
-**TV refresh.** Kiosk loads `/tv` → every 30 s, and whenever a Now / Next countdown reaches zero, the page fetches `/tv/panels`: one HTML fragment with every data panel (events on the timeline, all-day chips, Now / Next; tasks, projects and the study card later), each with an `id`. Each element replaces the one with the same `id`; no page reload. If a request fails, the old panels stay and a "stale since hh:mm" badge appears until the next success. At 03:30 the page reloads fully to clear memory, but only after `/api/health` answers, so a down server never leaves the TV on an error page.
+**TV refresh.** Kiosk loads `/tv` → every 30 s, and whenever a BOARDING / NEXT countdown reaches zero, the page fetches `/tv/panels`: one HTML fragment with every data panel (board rows, day strip blocks, all-day chips, projects; the study card later), each with an `id`. Each element replaces the one with the same `id`; no page reload. If a request fails, the old panels stay and a "stale since hh:mm" badge appears until the next success. At 03:30 the page reloads fully to clear memory, but only after `/api/health` answers, so a down server never leaves the TV on an error page.
 
 **Now / Next.** The server picks, among today's timed items: *now* = the running one that ends soonest (running = from start up to, not including, end); *next* = the earliest one starting later (`now_next` in `src/tv.rs`, tested with a fake clock). The page counts down to those timestamps every second, with a progress bar for *now*, and shows free time until the next item. When a countdown hits zero the page refreshes its panels (see TV refresh) so the server picks again. Today the items are calendar events; scheduled tasks and routine blocks join them in M2.
 
@@ -285,7 +285,7 @@ All settings come from environment variables: `/etc/calendar.env` on the laptop 
 | `DATABASE_URL` | `sqlite://data/calendar.db` | server |
 | `TZ` | `America/Mexico_City` | everything time-related |
 | `CALENDAR_ICS_URLS` | `https://…/basic.ics,https://…` | calendar sync |
-| `DAY_START` / `DAY_END` | `06:00` / `23:00` | timeline range |
+| `DAY_START` / `DAY_END` | `06:00` / `23:00` | day strip range |
 | `ADMIN_PIN` | — | `/admin` login; empty = admin off; at least 4 characters |
 | `SESSION_SECRET` | — | signs the admin cookie; at least 32 characters (`openssl rand -hex 32`); the server won't start with a shorter one; changing it logs everyone out |
 | `ANTHROPIC_API_KEY` | — | AI planner, card generation, day review (server only) |

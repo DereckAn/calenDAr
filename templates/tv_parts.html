@@ -1,47 +1,45 @@
 {#- The TV's data panels. Rendered in the full page (tv.html) and in the
     /tv/panels fragment, which the page fetches every 30 s and swaps in by id. -#}
 
-{% macro events(events) %}
-<div class="events" id="events">
-  {% for e in events %}
-  <div class="event" style="top: {{ "{:.3}"|format(e.top_pct) }}%; height: {{ "{:.3}"|format(e.height_pct) }}%; left: {{ "{:.3}"|format(e.left_pct) }}%; width: {{ "{:.3}"|format(e.width_pct) }}%">
-    <span class="event-title">{{ e.title }}</span> <span class="event-time">{{ e.time }}</span>
-  </div>
-  {% endfor %}
-</div>
-{% endmacro %}
-
 {% macro all_day(all_day) %}
 <ul class="all-day" id="all-day"{% if all_day.is_empty() %} hidden{% endif %}>
   {% for title in all_day %}<li>{{ title }}</li>{% endfor %}
 </ul>
 {% endmacro %}
 
-{% macro now_next(now, next) %}
-<section class="slot now-next" id="now-next">
-  <div>
-    <h2>Now</h2>
-    {% if let Some(n) = now %}
-    <p class="big">{{ n.title }}</p>
-    <p class="meta"><span data-until="{{ n.end }}"></span> left · until {{ n.end_hhmm }}</p>
-    <div class="progress"><div class="progress-bar" data-from="{{ n.start }}" data-to="{{ n.end }}"></div></div>
-    {% else %}
-    <p class="big">Free time</p>
-    {% if let Some(x) = next %}
-    <p class="meta"><span data-until="{{ x.start }}"></span> until {{ x.start_hhmm }}</p>
-    {% else %}
-    <p class="meta">for the rest of the day</p>
-    {% endif %}
-    {% endif %}
+{% macro rows(rows, more) %}
+<ol class="tv-rows" id="tv-rows">
+  {% for r in rows %}
+  <li class="tv-row {{ r.tag.class() }}">
+    <span class="t">{{ r.time }}</span>
+    <span class="name">{{ r.title }}{% if !r.meta.is_empty() %}<small>{{ r.meta }}</small>{% endif %}</span>
+    <span class="tag {{ r.tag.class() }}">{{ r.tag.label() }}{% if let Some(u) = r.until %} <span data-until="{{ u }}"></span>{% endif %}</span>
+  </li>
+  {% else %}
+  <li class="tv-empty">No departures today</li>
+  {% endfor %}
+  {% if more > 0 %}<li class="tv-more">+ {{ more }} more</li>{% endif %}
+</ol>
+{% endmacro %}
+
+{% macro blocks(blocks) %}
+<div class="strip-blocks" id="strip-blocks">
+  {% for b in blocks %}
+  <div class="strip-block" title="{{ b.title }} {{ b.time }}" style="left: {{ "{:.3}"|format(b.start_pct) }}%; width: {{ "{:.3}"|format(b.len_pct) }}%; top: {{ "{:.3}"|format(b.lane_pct) }}%; height: {{ "{:.3}"|format(b.lane_len_pct) }}%"></div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro projects(projects) %}
+<section class="tv-side-box" id="projects">
+  <h2>Projects</h2>
+  {% for p in projects %}
+  <div class="proj">
+    <div class="proj-head"><span class="proj-name">{{ p.name }}</span><span class="amber">{{ p.done }}/{{ p.total }}</span></div>
+    <div class="segs-bar" aria-hidden="true">{% for lit in p.segments() %}<i{% if lit %} class="lit"{% endif %}></i>{% endfor %}</div>
   </div>
-  <div>
-    <h2>Next</h2>
-    {% if let Some(x) = next %}
-    <p class="big">{{ x.title }}</p>
-    <p class="meta">{{ x.start_hhmm }} · in <span data-until="{{ x.start }}"></span></p>
-    {% else %}
-    <p class="big empty">Nothing else today</p>
-    {% endif %}
-  </div>
+  {% else %}
+  <p class="tv-empty">No projects yet</p>
+  {% endfor %}
 </section>
 {% endmacro %}

@@ -1,46 +1,68 @@
 {% extends "base.html" %}
 {%- import "tv_parts.html" as parts -%}
 {% block title %}calenDAr · TV{% endblock %}
-{% block body_class %}tv{% endblock %}
+{% block body_class %}board tv{% endblock %}
 {% block content %}
 <main class="tv-grid">
   <div class="stale" id="stale" hidden></div>
-  <section class="timeline" id="timeline" data-start="{{ day.start }}" data-end="{{ day.end }}" aria-label="Today">
-    {% for h in hours %}
-    <div class="hour" style="top: {{ "{:.3}"|format(h.top_pct) }}%"><span>{{ h.label }}</span></div>
-    {% endfor %}
-    {% call parts::events(p.events) %}{% endcall %}
-    <div class="now-line" id="now-line" hidden></div>
-  </section>
 
-  <header class="clock-box">
-    <div class="clock" id="clock">--:--</div>
-    <div class="date" id="date"></div>
+  <header class="tv-head">
+    <div class="tv-kicker"><span id="date"></span><span>calenDAr</span></div>
+    <h1>Departures</h1>
     {% call parts::all_day(p.all_day) %}{% endcall %}
   </header>
 
-  {% call parts::now_next(p.now, p.next) %}{% endcall %}
-  <section class="slot tasks"><h2>Tasks</h2><p class="empty">No tasks yet</p></section>
-  <section class="slot projects"><h2>Projects</h2><p class="empty">No projects yet</p></section>
-  <section class="slot study"><h2>Study</h2><p class="empty">No cards due</p></section>
+  <div class="flaps" id="clock" aria-label="Time">
+    <span>-</span><span>-</span><b>:</b><span>-</span><span>-</span>
+  </div>
+
+  <section class="tv-board" aria-label="Today">
+    <div class="tv-cols" aria-hidden="true"><span>Time</span><span>Activity</span><span>Status</span></div>
+    {% call parts::rows(p.rows, p.more) %}{% endcall %}
+  </section>
+
+  <aside class="tv-side">
+    {% call parts::projects(p.projects) %}{% endcall %}
+    <section class="tv-side-box study">
+      <h2>Study</h2>
+      <p class="tv-empty">No cards due</p>
+    </section>
+  </aside>
+
+  <section class="strip" id="strip" data-start="{{ day.start }}" data-end="{{ day.end }}" aria-label="Day">
+    <div class="strip-hours" aria-hidden="true">
+      {% for h in hours %}<span style="left: {{ "{:.3}"|format(h.pct) }}%">{{ h.label }}</span>{% endfor %}
+    </div>
+    <div class="strip-track">
+      {% for h in hours %}<i class="strip-tick" style="left: {{ "{:.3}"|format(h.pct) }}%"></i>{% endfor %}
+      {% call parts::blocks(p.blocks) %}{% endcall %}
+      <div class="strip-now" id="strip-now" hidden></div>
+    </div>
+  </section>
 </main>
 <script>
-  // Clock, date and the red "now" line, from the laptop's own clock.
+  // Split-flap clock, date and the strip's "now" marker, from the laptop's own clock.
   (() => {
     const $ = (id) => document.getElementById(id);
-    const timeline = $("timeline");
-    const start = Number(timeline.dataset.start);
-    const end = Number(timeline.dataset.end);
+    const strip = $("strip");
+    const start = Number(strip.dataset.start);
+    const end = Number(strip.dataset.end);
+    const flaps = $("clock").querySelectorAll("span");
     const pad = (n) => String(n).padStart(2, "0");
 
     function tick() {
       const now = new Date();
-      $("clock").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
-      $("date").textContent = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+      const digits = pad(now.getHours()) + pad(now.getMinutes());
+      flaps.forEach((el, i) => {
+        if (el.textContent !== digits[i]) el.textContent = digits[i];
+      });
+      // "WED 09 DEC", like the phone board.
+      const part = (o) => now.toLocaleDateString("en-US", o).toUpperCase();
+      $("date").textContent = part({ weekday: "short" }) + " " + pad(now.getDate()) + " " + part({ month: "short" });
       const minute = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-      const line = $("now-line");
-      line.hidden = minute < start || minute > end;
-      line.style.top = ((minute - start) / (end - start)) * 100 + "%";
+      const mark = $("strip-now");
+      mark.hidden = minute < start || minute > end;
+      mark.style.left = ((minute - start) / (end - start)) * 100 + "%";
       countdowns(now.getTime());
     }
 
@@ -52,7 +74,7 @@
       return m ? h + " h " + m + " min" : h + " h";
     }
 
-    // Countdowns and the progress bar. At zero the server must pick a new
+    // Countdowns next to BOARDING and NEXT. At zero the server must pick a new
     // now/next, so refresh the panels (only after seeing it count down, so a
     // clock mismatch can't cause a refresh loop).
     function countdowns(t) {
@@ -65,11 +87,6 @@
           delete el.dataset.seen;
           refresh();
         }
-      }
-      for (const bar of document.querySelectorAll("[data-from]")) {
-        const from = Number(bar.dataset.from) * 1000;
-        const to = Number(bar.dataset.to) * 1000;
-        bar.style.width = Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100)) + "%";
       }
     }
 

@@ -1,13 +1,8 @@
 :root {
   color-scheme: dark;
   --bg: #0b0d10;
-  --panel: #15181d;
-  --line: #2a2f36;
   --fg: #e8eaed;
   --muted: #9aa0a6;
-  --now: #ff453a;
-  --event: #1f3a5f;
-  --event-edge: #4c8dff;
 }
 
 * { box-sizing: border-box; }
@@ -330,127 +325,160 @@ p { color: var(--muted); }
 .board .ghost:hover { border-color: var(--amber); color: var(--amber); }
 .board .ghost.danger:hover { border-color: var(--red); color: var(--red); }
 
-/* ---------- TV: 10-foot UI ----------
+/* ---------- TV: the departures board (#71) ----------
+   Same look as the phone board (body is ".board tv"), at 10-foot sizes.
    Sizes are in vh so 1080p and 720p look the same on the TV.
-   1em = 3vh = 32px at 1080p; nothing is smaller than 1em. */
+   1em = 3vh = 32px at 1080p; nothing is smaller than 0.8em (26px). */
 .tv {
   font-size: 3vh;
   height: 100vh;
   overflow: hidden;
   font-variant-numeric: tabular-nums;
 }
-
-.tv h2 {
-  margin: 0 0 0.3em;
-  font-size: 1em;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.tv p { margin: 0; font-size: 1.15em; }
-.tv .empty { color: var(--muted); }
+.tv p { margin: 0; }
+.tv .tv-empty { color: var(--b-muted); }
 
 .tv-grid {
   height: 100vh;
   padding: 5vh 5vw; /* overscan safe area */
   display: grid;
-  gap: 2.5vh 2vw;
-  grid-template-columns: 40fr 30fr 30fr;
-  grid-template-rows: auto auto 1fr auto;
+  gap: 2.5vh 3vw;
+  grid-template-columns: minmax(0, 1fr) 30vw;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
-    "timeline clock    clock"
-    "timeline nownext  nownext"
-    "timeline tasks    projects"
-    "timeline study    study";
+    "head  clock"
+    "board side"
+    "strip strip";
 }
 
-/* Timeline: hour lines positioned by the server, red line by the clock script. */
-.timeline {
-  grid-area: timeline;
+/* Header: date, title and all-day events; split-flap clock on the right. */
+.tv-head { grid-area: head; min-width: 0; }
+.tv-kicker {
+  display: flex;
+  gap: 1.2em;
+  font-size: 0.8em;
+  letter-spacing: 0.2em;
+  color: var(--b-dim);
+}
+.tv-kicker span + span { color: var(--b-muted); letter-spacing: 0.05em; }
+.tv h1 { font-size: 2.6em; line-height: 1.05; margin-top: 0.1em; }
+
+.all-day { display: flex; flex-wrap: wrap; gap: 0.4em; margin: 0.4em 0 0; padding: 0; list-style: none; }
+.all-day li {
+  padding: 0.05em 0.5em;
+  border: 1px solid var(--amber);
+  color: var(--amber);
+  font-size: 0.8em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.flaps {
+  grid-area: clock;
+  justify-self: end;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+}
+.flaps span {
   position: relative;
-  margin: 0.6em 0; /* room for the first and last labels */
+  width: 1.15em;
+  height: 1.5em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--b-row);
+  border: 1px solid var(--b-line);
+  color: var(--amber);
+  font-size: 3em;
+  line-height: 1;
 }
-
-.hour {
+.flaps span::after { /* split-flap seam */
+  content: "";
   position: absolute;
   left: 0;
   right: 0;
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-  transform: translateY(-50%);
-  color: var(--muted);
-}
-
-.hour::after {
-  content: "";
-  flex: 1;
-  border-top: 0.15vh solid var(--line);
-}
-
-.now-line {
-  position: absolute;
-  left: 3.1em;
-  right: 0;
-  height: 0.4vh;
-  background: var(--now);
-  transform: translateY(-50%);
-}
-
-.now-line::before {
-  content: "";
-  position: absolute;
-  left: -0.4em;
   top: 50%;
-  width: 0.8em;
-  height: 0.8em;
-  border-radius: 50%;
-  background: var(--now);
-  transform: translateY(-50%);
+  height: 0.3vh;
+  background: var(--b-bg);
 }
+.flaps b { font-size: 2.6em; font-weight: 400; color: var(--b-dim); }
 
-/* Calendar events, positioned by the server (src/tv.rs). Starts after the hour labels. */
-.events {
-  position: absolute;
-  inset: 0 0 0 3.6em;
+/* Board rows: [time] [activity] [status] */
+.tv-board { grid-area: board; min-height: 0; display: flex; flex-direction: column; }
+.tv-cols, .tv-row { display: grid; grid-template-columns: 4.2em minmax(0, 1fr) auto; gap: 0 1em; align-items: center; }
+.tv-cols {
+  padding-bottom: 0.3em;
+  border-bottom: 0.2vh solid var(--b-line);
+  font-size: 0.8em;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--b-dim);
 }
-
-.event {
-  position: absolute;
-  display: flex;
-  gap: 0.4em;
-  overflow: hidden;
-  padding: 0 0.4em;
-  font-size: 0.9em; /* 29 px at 1080p: one line fits a 30-minute event */
-  line-height: 1;
+.tv-rows { list-style: none; margin: 0; padding: 0; min-height: 0; overflow: hidden; }
+.tv-row { min-height: 2.15em; border-bottom: 0.15vh solid var(--b-row); }
+.tv-row .t { color: var(--amber); font-size: 1.1em; white-space: nowrap; }
+.tv-row .name {
+  font-size: 1.1em;
+  line-height: 1.15;
   white-space: nowrap;
-  border: 0.15vh solid var(--bg); /* gap between neighbours */
-  border-left: 0.5vh solid var(--event-edge);
-  border-radius: 0.8vh;
-  background: var(--event);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.tv-row .name small { margin-left: 0.8em; font-size: 0.75em; color: var(--b-dim); }
+.tv-row.landed .t, .tv-row.landed .name { color: var(--b-dim); }
+.tv-row.boarding { background: #1a1405; }
+.tv .tag { font-size: 0.8em; padding: 0.1em 0.5em; letter-spacing: 0.08em; text-transform: uppercase; }
+.tag.next { border-color: var(--amber); color: var(--amber); }
+.tv-empty, .tv-more { list-style: none; padding-top: 0.6em; color: var(--b-muted); }
+.tv-more { font-size: 0.8em; letter-spacing: 0.1em; text-transform: uppercase; }
 
-/* One line: the time shrinks away first, then the title gets an ellipsis. */
-.event-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.event-time { flex: 0 10000 auto; min-width: 0; overflow: hidden; color: var(--muted); }
-
-.now-line { z-index: 1; }
-
-.all-day {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4em;
-  margin: 0.5em 0 0;
-  padding: 0;
-  list-style: none;
+/* Side column: projects and the study card. */
+.tv-side { grid-area: side; min-height: 0; display: flex; flex-direction: column; gap: 2.5vh; overflow: hidden; }
+.tv-side-box { border: 0.15vh solid var(--b-line); padding: 1.6vh 1.2vw; }
+.tv-side-box h2 {
+  margin: 0 0 0.5em;
+  font-size: 0.8em;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--amber);
 }
+.proj + .proj { margin-top: 0.6em; }
+.proj-head { display: flex; justify-content: space-between; gap: 0.6em; }
+.proj-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.segs-bar { display: grid; grid-template-columns: repeat(10, 1fr); gap: 0.3vw; margin-top: 0.3em; }
+.segs-bar i { height: 1.1vh; background: var(--b-line); }
+.segs-bar i.lit { background: var(--amber); }
+.study { flex: 1; }
 
-.all-day li {
-  padding: 0.1em 0.5em;
-  border-radius: 0.8vh;
-  background: var(--event);
+/* Day strip: hour labels over a thin track with blocks and the now marker. */
+.strip { grid-area: strip; }
+.strip-hours { position: relative; height: 1.2em; }
+.strip-hours span {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 0.8em;
+  color: var(--b-dim);
+}
+.strip-track { position: relative; height: 3.2vh; margin-top: 0.4vh; background: var(--b-row); }
+.strip-tick { position: absolute; top: 0; bottom: 0; width: 0.1vw; background: var(--b-line); }
+.strip-blocks { position: absolute; inset: 0; }
+.strip-block {
+  position: absolute;
+  background: #6b4a00;
+  border-left: 0.3vh solid var(--amber);
+  box-shadow: inset 0 0 0 0.1vh var(--b-bg); /* gap between neighbours */
+}
+.strip-now {
+  position: absolute;
+  top: -0.8vh;
+  bottom: -0.8vh;
+  width: 0.4vh;
+  background: var(--red);
+  transform: translateX(-50%);
+  z-index: 1;
 }
 
 /* Shown when /tv/panels can't be reached; the last data stays on screen. */
@@ -459,58 +487,9 @@ p { color: var(--muted); }
   top: 2vh;
   right: 2vw;
   padding: 0.1em 0.6em;
-  border-radius: 0.8vh;
-  background: #5c4400;
-  color: #ffd60a;
+  background: var(--amber);
+  color: var(--b-bg);
   z-index: 2;
 }
 
-.stale[hidden], .all-day[hidden] { display: none; }
-
-.clock-box { grid-area: clock; }
-.clock { font-size: 6em; font-weight: 600; line-height: 1; }
-.date { font-size: 1.6em; color: var(--muted); margin-top: 0.2em; }
-
-.slot {
-  background: var(--panel);
-  border-radius: 1.2vh;
-  padding: 2vh 1.5vw;
-}
-
-.now-next {
-  grid-area: nownext;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2vw;
-}
-
-.now-next > div { min-width: 0; }
-
-.tv .big {
-  font-size: 1.5em;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tv .big.empty { color: var(--muted); }
-.tv .meta { font-size: 1em; margin-top: 0.2em; }
-
-.progress {
-  height: 1vh;
-  margin-top: 0.6em;
-  border-radius: 0.5vh;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.progress-bar {
-  width: 0;
-  height: 100%;
-  background: var(--event-edge);
-}
-
-.tasks { grid-area: tasks; }
-.projects { grid-area: projects; }
-.study { grid-area: study; }
+.stale[hidden], .all-day[hidden], .strip-now[hidden] { display: none; }

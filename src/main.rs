@@ -133,21 +133,25 @@ async fn page(t: impl Template) -> Response {
     }
 }
 
+/// Today's events, tasks and projects for the TV.
+async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
+    let date = chrono::Local::now().date_naive();
+    let events = calendar::today(&s.pool).await?;
+    let tasks = tasks::today(&s.pool, date).await?;
+    let projects = tasks::progress(&s.pool).await?;
+    Ok(Panels::new(s.day, date, now(), &events, &tasks, projects))
+}
+
 async fn tv_page(State(s): State<AppState>) -> Response {
-    match calendar::today(&s.pool).await {
-        Ok(events) => page(TvPage::new(s.day, &events, now())).await,
+    match tv_data(&s).await {
+        Ok(p) => page(TvPage::new(s.day, p)).await,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
 async fn tv_panels(State(s): State<AppState>) -> Response {
-    match calendar::today(&s.pool).await {
-        Ok(events) => {
-            page(TvPanels {
-                p: Panels::new(s.day, &events, now()),
-            })
-            .await
-        }
+    match tv_data(&s).await {
+        Ok(p) => page(TvPanels { p }).await,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -208,11 +212,19 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(tv.contains("/static/app.css"));
         assert!(tv.contains(r#"data-start="360" data-end="1380""#));
-        assert!(tv.contains("06:00") && tv.contains("23:00"));
+        assert!(
+            tv.contains(">06<") && tv.contains(">23<"),
+            "strip hour labels"
+        );
 
         let (status, _, panels) = send(&s, get("/tv/panels")).await;
         assert_eq!(status, StatusCode::OK);
-        for id in [r#"id="events""#, r#"id="all-day""#, r#"id="now-next""#] {
+        for id in [
+            r#"id="tv-rows""#,
+            r#"id="strip-blocks""#,
+            r#"id="all-day""#,
+            r#"id="projects""#,
+        ] {
             assert!(panels.contains(id), "panels fragment is missing {id}");
             assert!(tv.contains(id), "full page is missing {id}");
         }
@@ -311,6 +323,9 @@ mod tests {
             send(&s, authed(post_form("/admin/tasks", "title=Dentist"), &c)).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(headers["location"], "/admin");
+        // ...and on the TV's next refresh.
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(panels.contains("Dentist") && panels.contains("READY"));
         send(
             &s,
             authed(

@@ -128,6 +128,27 @@ pub async fn open_in(pool: &SqlitePool, horizon: &str, date: NaiveDate) -> sqlx:
     .await
 }
 
+/// A project's tasks, done and in all, for the TV's progress bars.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Progress {
+    pub name: String,
+    pub done: i64,
+    pub total: i64,
+}
+
+/// Projects that aren't done and have at least one task, by name.
+pub async fn progress(pool: &SqlitePool) -> sqlx::Result<Vec<Progress>> {
+    sqlx::query_as::<_, Progress>(
+        "SELECT p.name, sum(t.status = 'done') AS done, count(*) AS total
+         FROM projects p JOIN tasks t ON t.project_id = p.id
+         WHERE p.status != 'done'
+         GROUP BY p.id
+         ORDER BY p.name COLLATE NOCASE",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn get(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Task>> {
     sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!("{SELECT} WHERE t.id = ?")))
         .bind(id)
@@ -520,7 +541,19 @@ mod tests {
         let t = get(&pool, id).await.unwrap().unwrap();
         assert_eq!((t.status.as_str(), t.done_at), ("todo", None));
 
+        assert_eq!(
+            progress(&pool).await.unwrap(),
+            [Progress {
+                name: "calenDAr".into(),
+                done: 0,
+                total: 1
+            }]
+        );
         assert!(delete(&pool, id).await.unwrap());
+        assert!(
+            progress(&pool).await.unwrap().is_empty(),
+            "projects without tasks are left out"
+        );
         assert!(get(&pool, id).await.unwrap().is_none());
         assert!(!toggle_done(&pool, id, 70).await.unwrap(), "missing task");
     }
