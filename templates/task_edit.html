@@ -5,6 +5,11 @@
 <main class="board-main">
   <div class="bar"><a href="/admin">← Departures</a><span>Task {{ id }}</span></div>
   <h1 class="edit-title">{{ title }}</h1>
+  {% if doing %}
+  <form class="run" method="post" action="/admin/stop"><button type="submit" class="stop">■ Stop timer</button></form>
+  {% else if !done %}
+  <form class="run" method="post" action="/admin/tasks/{{ id }}/start"><button type="submit" class="go">▶ Start now</button></form>
+  {% endif %}
 
   <form class="edit" method="post" action="/admin/tasks/{{ id }}">
     <label>Title <input name="title" value="{{ title }}" required maxlength="200"></label>

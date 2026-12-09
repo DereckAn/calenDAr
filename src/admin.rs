@@ -27,6 +27,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/tasks/{id}", get(edit_form).post(save))
         .route("/tasks/{id}/toggle", post(toggle))
         .route("/tasks/{id}/delete", post(delete))
+        .route("/tasks/{id}/start", post(start))
+        .route("/stop", post(stop))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn_with_state(state, auth::require_admin))
 }
@@ -69,6 +71,7 @@ const SEGMENTS: [(&str, &str); 4] = [
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Status {
     Landed,
+    InFlight,
     Delayed,
     Boarding,
     OnTime,
@@ -81,6 +84,7 @@ impl Status {
     pub fn label(self) -> &'static str {
         match self {
             Status::Landed => "LANDED",
+            Status::InFlight => "IN FLIGHT",
             Status::Delayed => "DELAYED",
             Status::Boarding => "BOARDING",
             Status::OnTime => "ON TIME",
@@ -95,20 +99,23 @@ impl Status {
         match self {
             Status::Landed => "landed",
             Status::Delayed => "delayed",
-            Status::Boarding => "boarding",
+            Status::Boarding | Status::InFlight => "boarding",
             Status::OnTime | Status::Ready | Status::Scheduled => "open",
             Status::Standby => "standby",
         }
     }
 }
 
-/// Done → LANDED; late → DELAYED; running now → BOARDING; later today or on a
+/// Done → LANDED; "doing now" (#25) → IN FLIGHT; late → DELAYED; running now → BOARDING; later today or on a
 /// coming day → ON TIME; today without a time → READY; week / month →
 /// SCHEDULED; someday → STANDBY. A scheduled task whose time has passed and
 /// isn't done is DELAYED.
 pub fn board_status(t: &Task, date: NaiveDate, now: i64) -> Status {
     if t.status == "done" {
         return Status::Landed;
+    }
+    if t.status == "doing" {
+        return Status::InFlight;
     }
     if t.is_overdue(date) {
         return Status::Delayed;
@@ -195,6 +202,7 @@ struct Group {
 #[derive(Template)]
 #[template(path = "admin.html")]
 struct ListPage {
+    doing: Option<tasks::Doing>,
     segments: [(&'static str, &'static str); 4],
     groups: Vec<Group>,
     empty: bool,
@@ -276,11 +284,16 @@ async fn list(State(s): State<AppState>) -> Response {
         ])
     }
     .await;
+    let doing = match tasks::doing(&s.pool).await {
+        Ok(d) => d,
+        Err(e) => return server_error(e),
+    };
     match result {
         Ok(groups) => {
             let empty = groups.iter().all(|g| g.rows.is_empty());
             let local = Local::now();
             page(ListPage {
+                doing,
                 segments: SEGMENTS,
                 groups,
                 empty,
@@ -335,6 +348,23 @@ async fn toggle(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
     }
 }
 
+/// "Doing now" (#25): start a task's timer, stopping whatever was running.
+async fn start(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    match tasks::start(&s.pool, id, now()).await {
+        Ok(true) => back_to_list(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+/// Stops the running timer; nothing running is fine too.
+async fn stop(State(s): State<AppState>) -> Response {
+    match tasks::stop(&s.pool, now()).await {
+        Ok(_) => back_to_list(),
+        Err(e) => server_error(e),
+    }
+}
+
 async fn delete(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
     match tasks::delete(&s.pool, id).await {
         Ok(true) => back_to_list(),
@@ -360,6 +390,7 @@ struct EditPage {
     horizon_date: String,
     horizons: [(&'static str, &'static str); 4],
     done: bool,
+    doing: bool,
 }
 
 async fn edit_form(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
@@ -388,6 +419,7 @@ async fn edit_form(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
         horizon_date: task.horizon_date.unwrap_or_default(),
         horizons: HORIZONS,
         done: task.status == "done",
+        doing: task.status == "doing",
     })
     .await
 }
@@ -608,6 +640,14 @@ mod tests {
             "no duration: late once started"
         );
         assert_eq!(st(task(|_| {})), Status::Ready);
+        assert_eq!(
+            st(task(|t| {
+                t.scheduled_start = Some(at(DAY, 8, 0));
+                t.status = "doing".into()
+            })),
+            Status::InFlight,
+            "doing now wins over late"
+        );
         assert_eq!(
             st(task(|t| {
                 t.horizon = "week".into();

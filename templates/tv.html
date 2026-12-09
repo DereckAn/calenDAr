@@ -22,6 +22,7 @@
   </section>
 
   <aside class="tv-side">
+    {% call parts::doing(p.doing) %}{% endcall %}
     {% call parts::projects(p.projects) %}{% endcall %}
     <section class="tv-side-box study">
       <h2>Study</h2>
@@ -49,6 +50,12 @@
     const end = Number(strip.dataset.end);
     const flaps = $("clock").querySelectorAll("span");
     const pad = (n) => String(n).padStart(2, "0");
+    // "1:05:09", or "05:09" under an hour.
+    const elapsed = (s) => {
+      s = Math.max(0, Math.floor(s));
+      const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+      return (h ? h + ":" + pad(m) : pad(m)) + ":" + pad(s % 60);
+    };
 
     function tick() {
       const now = new Date();
@@ -63,6 +70,9 @@
       const mark = $("strip-now");
       mark.hidden = minute < start || minute > end;
       mark.style.left = ((minute - start) / (end - start)) * 100 + "%";
+      for (const el of document.querySelectorAll("[data-since]")) {
+        el.textContent = elapsed(now.getTime() / 1000 - Number(el.dataset.since));
+      }
       countdowns(now.getTime());
     }
 

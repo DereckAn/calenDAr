@@ -286,6 +286,40 @@ p { color: var(--muted); }
   .tag { font-size: 9px; padding: 0.15rem 0.3rem; }
 }
 
+/* "Doing now" (#25): the running task and its timer, above quick add. */
+.inflight {
+  display: flex;
+  align-items: stretch;
+  margin-top: 1rem;
+  border: 1px solid var(--amber);
+  background: #1a1405;
+}
+.inflight a { flex: 1; min-width: 0; padding: 0.6rem 0.75rem; text-decoration: none; }
+.inflight-label {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+.inflight-title { display: block; margin-top: 0.2rem; overflow-wrap: anywhere; }
+.inflight form { display: flex; margin: 0; }
+.board .stop {
+  width: auto;
+  padding: 0 1rem;
+  background: var(--amber);
+  border: none;
+  color: var(--b-bg);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.board .stop:hover { background: var(--amber-hi); }
+.run { margin-top: 1rem; }
+.run button { height: 3rem; letter-spacing: 0.1em; text-transform: uppercase; }
+.run .stop { width: 100%; }
+
 /* ---------- Edit ---------- */
 .board .edit-title { font-size: 1.6rem; margin-top: 0.9rem; overflow-wrap: anywhere; }
 .edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin-top: 1.25rem; }
@@ -445,6 +479,22 @@ p { color: var(--muted); }
   text-transform: uppercase;
   color: var(--amber);
 }
+/* "Doing now" (#25): the running task, big, with its elapsed time. */
+.tv-doing { border-color: var(--amber); background: #1a1405; }
+.tv-doing-proj { text-transform: none; letter-spacing: 0.05em; color: var(--b-muted); }
+.tv-doing-title {
+  color: var(--b-fg);
+  font-family: var(--grotesk);
+  font-size: 1.5em;
+  font-weight: 600;
+  line-height: 1.15;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.tv-doing-time { margin-top: 0.15em; font-size: 2.4em; color: var(--amber); line-height: 1.1; }
+
 .proj + .proj { margin-top: 0.6em; }
 .proj-head { display: flex; justify-content: space-between; gap: 0.6em; }
 .proj-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -492,4 +542,4 @@ p { color: var(--muted); }
   z-index: 2;
 }
 
-.stale[hidden], .all-day[hidden], .strip-now[hidden] { display: none; }
+.stale[hidden], .all-day[hidden], .strip-now[hidden], .tv-doing[hidden] { display: none; }

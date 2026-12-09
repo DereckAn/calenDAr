@@ -250,7 +250,14 @@ pub async fn update(
 }
 
 /// Done <-> not done. (SQLite evaluates every SET expression with the old row.)
+/// Finishing the task that's "doing now" also stops its timer.
 pub async fn toggle_done(pool: &SqlitePool, id: i64, now: i64) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE time_entries SET ended_at = ? WHERE ended_at IS NULL AND task_id = ?")
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let changed = sqlx::query(
         "UPDATE tasks SET
             status  = CASE WHEN status = 'done' THEN 'todo' ELSE 'done' END,
@@ -259,10 +266,82 @@ pub async fn toggle_done(pool: &SqlitePool, id: i64, now: i64) -> sqlx::Result<b
     )
     .bind(now)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    tx.commit().await?;
     Ok(changed == 1)
+}
+
+/// What I'm doing right now (#25): the task with the running time entry.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Doing {
+    pub task_id: i64,
+    pub title: String,
+    pub project: Option<String>,
+    /// Unix seconds, when this run started.
+    pub since: i64,
+}
+
+pub async fn doing(pool: &SqlitePool) -> sqlx::Result<Option<Doing>> {
+    sqlx::query_as::<_, Doing>(
+        "SELECT t.id AS task_id, t.title, p.name AS project, e.started_at AS since
+         FROM time_entries e
+         JOIN tasks t ON t.id = e.task_id
+         LEFT JOIN projects p ON p.id = t.project_id
+         WHERE e.ended_at IS NULL",
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Ends the running time entry and puts its task back to 'todo'.
+async fn stop_in(tx: &mut Transaction<'_, Sqlite>, now: i64) -> sqlx::Result<bool> {
+    let ended = sqlx::query("UPDATE time_entries SET ended_at = ? WHERE ended_at IS NULL")
+        .bind(now)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+    sqlx::query("UPDATE tasks SET status = 'todo' WHERE status = 'doing'")
+        .execute(&mut **tx)
+        .await?;
+    Ok(ended > 0)
+}
+
+/// Starts the timer on a task that isn't done, stopping whatever was
+/// running. Starting the task that's already running changes nothing.
+/// False when the task is missing or done.
+pub async fn start(pool: &SqlitePool, id: i64, now: i64) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM tasks WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match status.as_deref() {
+        None | Some("done") => return Ok(false),
+        Some("doing") => return Ok(true),
+        _ => {}
+    }
+    stop_in(&mut tx, now).await?;
+    sqlx::query("UPDATE tasks SET status = 'doing' WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO time_entries (task_id, started_at) VALUES (?, ?)")
+        .bind(id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Stops the timer. False when nothing was running.
+pub async fn stop(pool: &SqlitePool, now: i64) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let stopped = stop_in(&mut tx, now).await?;
+    tx.commit().await?;
+    Ok(stopped)
 }
 
 pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
@@ -460,6 +539,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0, "entries go with their task");
+    }
+
+    #[tokio::test]
+    async fn start_stop_and_finish() {
+        let pool = pool().await;
+        let day = date(DAY);
+        let a = create(&pool, "Rust book", "today", day, 0).await.unwrap();
+        let b = create(&pool, "Piano", "today", day, 0).await.unwrap();
+        let entries = || async {
+            sqlx::query_as::<_, (i64, i64, Option<i64>)>(
+                "SELECT task_id, started_at, ended_at FROM time_entries ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let status = |id| {
+            let pool = pool.clone();
+            async move { get(&pool, id).await.unwrap().unwrap().status }
+        };
+
+        assert_eq!(doing(&pool).await.unwrap(), None);
+        assert!(!stop(&pool, 5).await.unwrap(), "nothing running");
+
+        assert!(start(&pool, a, 100).await.unwrap());
+        assert!(
+            start(&pool, a, 150).await.unwrap(),
+            "already running: no-op"
+        );
+        assert_eq!(
+            doing(&pool).await.unwrap(),
+            Some(Doing {
+                task_id: a,
+                title: "Rust book".into(),
+                project: None,
+                since: 100
+            })
+        );
+        assert_eq!(status(a).await, "doing");
+
+        // Starting another task stops the first one.
+        assert!(start(&pool, b, 200).await.unwrap());
+        assert_eq!(
+            (status(a).await, status(b).await),
+            ("todo".to_string(), "doing".to_string())
+        );
+        assert_eq!(entries().await, [(a, 100, Some(200)), (b, 200, None)]);
+
+        assert!(stop(&pool, 260).await.unwrap());
+        assert_eq!(status(b).await, "todo");
+        assert_eq!(doing(&pool).await.unwrap(), None);
+
+        // Finishing the running task stops its timer; done tasks can't start.
+        start(&pool, a, 300).await.unwrap();
+        toggle_done(&pool, a, 330).await.unwrap();
+        assert_eq!(status(a).await, "done");
+        assert_eq!(entries().await.last(), Some(&(a, 300, Some(330))));
+        assert_eq!(doing(&pool).await.unwrap(), None);
+        assert!(!start(&pool, a, 400).await.unwrap());
+        assert!(!start(&pool, 99, 400).await.unwrap(), "missing task");
     }
 
     #[test]

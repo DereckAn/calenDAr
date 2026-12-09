@@ -9,6 +9,16 @@
     <form method="post" action="/logout"><button type="submit" class="link">Log out</button></form>
   </div>
 
+  {% if let Some(d) = doing %}
+  <section class="inflight" aria-label="Doing now">
+    <a href="/admin/tasks/{{ d.task_id }}">
+      <span class="inflight-label">In flight · <span data-since="{{ d.since }}"></span></span>
+      <span class="inflight-title">{{ d.title }}</span>
+    </a>
+    <form method="post" action="/admin/stop"><button type="submit" class="stop">■ Stop</button></form>
+  </section>
+  {% endif %}
+
   <form class="cmd" method="post" action="/admin/tasks">
     <div class="cmd-line">
       <span class="prompt" aria-hidden="true">›</span>
@@ -49,14 +59,25 @@
   {% endif %}{% endfor %}
 </main>
 <script>
-  // Keep the header clock current.
+  // Keep the header clock and the "in flight" timer current.
   (() => {
     const clock = document.getElementById("clock");
     const pad = (n) => String(n).padStart(2, "0");
-    setInterval(() => {
+    // "1:05:09", or "05:09" under an hour.
+    const elapsed = (s) => {
+      s = Math.max(0, Math.floor(s));
+      const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+      return (h ? h + ":" + pad(m) : pad(m)) + ":" + pad(s % 60);
+    };
+    function tick() {
       const d = new Date();
       clock.textContent = pad(d.getHours()) + ":" + pad(d.getMinutes());
-    }, 15000);
+      for (const el of document.querySelectorAll("[data-since]")) {
+        el.textContent = elapsed(d.getTime() / 1000 - Number(el.dataset.since));
+      }
+    }
+    tick();
+    setInterval(tick, 1000);
   })();
 </script>
 {% endblock %}

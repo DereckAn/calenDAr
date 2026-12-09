@@ -1,13 +1,13 @@
 //! The TV screen as a departures board (#71): split-flap clock, a row per
-//! event or task with a live status, a thin day strip, projects and the
-//! study card.
+//! event or task with a live status, a thin day strip, what I'm doing now
+//! with its timer (#25), projects and the study card.
 
 use askama::Template;
 use chrono::{Local, NaiveDate, TimeZone};
 
 use crate::admin::{Status, board_status, board_time};
 use crate::calendar::{Event, local_midnight};
-use crate::tasks::{Progress, Task};
+use crate::tasks::{Doing, Progress, Task};
 
 /// The part of the day the strip shows, in minutes after midnight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +133,7 @@ pub fn layout(day: DayRange, items: &[(String, String, i64, i64)]) -> Vec<Block>
 /// A row's status on the board.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tag {
+    InFlight,
     Landed,
     Delayed,
     Boarding,
@@ -144,6 +145,7 @@ pub enum Tag {
 impl Tag {
     pub fn label(self) -> &'static str {
         match self {
+            Tag::InFlight => "IN FLIGHT",
             Tag::Landed => "LANDED",
             Tag::Delayed => "DELAYED",
             Tag::Boarding => "BOARDING",
@@ -158,7 +160,7 @@ impl Tag {
         match self {
             Tag::Landed => "landed",
             Tag::Delayed => "delayed",
-            Tag::Boarding => "boarding",
+            Tag::Boarding | Tag::InFlight => "boarding",
             Tag::Next => "next",
             Tag::OnTime | Tag::Ready => "open",
         }
@@ -181,9 +183,10 @@ pub const MAX_ROWS: usize = 8;
 
 /// Today's events and tasks as board rows, plus how many didn't fit.
 ///
+/// A task I'm doing now is IN FLIGHT wherever it sits.
 /// Timed rows first, by start: over → LANDED (a task not done → DELAYED),
 /// running → BOARDING, the first one still to come → NEXT, later → ON TIME.
-/// Then tasks without a time: DELAYED, READY, LANDED. When there are more
+/// Then tasks without a time: IN FLIGHT, DELAYED, READY, LANDED. When there are more
 /// than `MAX_ROWS`, landed rows go first, oldest first.
 pub fn board(events: &[Event], tasks: &[Task], date: NaiveDate, now: i64) -> (Vec<Row>, usize) {
     let mut timed: Vec<(i64, i64, Row)> = Vec::new();
@@ -218,6 +221,7 @@ pub fn board(events: &[Event], tasks: &[Task], date: NaiveDate, now: i64) -> (Ve
                 let end = start + t.duration_min.unwrap_or(0) * 60;
                 let (tag, until) = match board_status(t, date, now) {
                     Status::Landed => (Tag::Landed, None),
+                    Status::InFlight => (Tag::InFlight, None),
                     Status::Boarding => (Tag::Boarding, Some(end)),
                     Status::OnTime => (Tag::OnTime, None),
                     _ => (Tag::Delayed, None),
@@ -227,6 +231,7 @@ pub fn board(events: &[Event], tasks: &[Task], date: NaiveDate, now: i64) -> (Ve
             None => untimed.push(row(
                 match board_status(t, date, now) {
                     Status::Landed => Tag::Landed,
+                    Status::InFlight => Tag::InFlight,
                     Status::Delayed => Tag::Delayed,
                     _ => Tag::Ready,
                 },
@@ -250,9 +255,10 @@ pub fn board(events: &[Event], tasks: &[Task], date: NaiveDate, now: i64) -> (Ve
         }
     }
     let rank = |t: Tag| match t {
-        Tag::Delayed => 0,
-        Tag::Landed => 2,
-        _ => 1,
+        Tag::InFlight => 0,
+        Tag::Delayed => 1,
+        Tag::Landed => 3,
+        _ => 2,
     };
     untimed.sort_by_key(|r| rank(r.tag));
 
@@ -317,6 +323,7 @@ pub struct TvPanels {
 /// The parts of the TV that change with the data (see templates/tv_parts.html).
 pub struct Panels {
     pub all_day: Vec<String>,
+    pub doing: Option<Doing>,
     pub blocks: Vec<Block>,
     pub rows: Vec<Row>,
     pub more: usize,
@@ -340,6 +347,7 @@ impl Panels {
         events: &[Event],
         tasks: &[Task],
         projects: Vec<Progress>,
+        doing: Option<Doing>,
     ) -> Self {
         let midnight = local_midnight(date).timestamp();
         // ponytail: minutes = seconds since midnight / 60, off by an hour on DST
@@ -369,6 +377,7 @@ impl Panels {
                 .filter(|e| e.all_day)
                 .map(|e| e.title.clone())
                 .collect(),
+            doing,
             blocks: layout(day, &timed),
             rows,
             more,
@@ -563,6 +572,7 @@ mod tests {
             task("Carried over", |t| {
                 t.horizon_date = Some("2026-03-08".into())
             }),
+            task("Rust book", |t| t.status = "doing".into()),
             task("Paid rent", |t| {
                 t.status = "done".into();
                 t.done_at = Some(at(8, 0));
@@ -587,8 +597,8 @@ mod tests {
         assert_eq!(rows[4].meta, "Work");
         assert_eq!(rows[7].time, "—");
 
-        // Ten rows: the two oldest landed ones make room; untimed tasks
-        // go delayed, ready, landed.
+        // Eleven rows: the landed ones make room, oldest first; untimed
+        // tasks go in flight, delayed, ready, landed.
         let (rows, more) = board(&events, &tasks, date(), at(10, 0));
         assert_eq!(more, 0);
         assert_eq!(
@@ -599,9 +609,9 @@ mod tests {
                 ("Write report", "NEXT", Some(at(11, 0))),
                 ("Lunch", "ON TIME", None),
                 ("Dentist", "ON TIME", None),
+                ("Rust book", "IN FLIGHT", None),
                 ("Carried over", "DELAYED", None),
                 ("Buy milk", "READY", None),
-                ("Paid rent", "LANDED", None),
             ]
         );
     }

@@ -30,6 +30,16 @@
 </div>
 {% endmacro %}
 
+{% macro doing(doing) %}
+<section class="tv-side-box tv-doing" id="doing"{% if doing.is_none() %} hidden{% endif %}>
+  {% if let Some(d) = doing %}
+  <h2>In flight{% if let Some(p) = d.project %} · <span class="tv-doing-proj">{{ p }}</span>{% endif %}</h2>
+  <p class="tv-doing-title">{{ d.title }}</p>
+  <p class="tv-doing-time" data-since="{{ d.since }}"></p>
+  {% endif %}
+</section>
+{% endmacro %}
+
 {% macro projects(projects) %}
 <section class="tv-side-box" id="projects">
   <h2>Projects</h2>

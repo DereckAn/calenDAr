@@ -139,7 +139,16 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
     let events = calendar::today(&s.pool).await?;
     let tasks = tasks::today(&s.pool, date).await?;
     let projects = tasks::progress(&s.pool).await?;
-    Ok(Panels::new(s.day, date, now(), &events, &tasks, projects))
+    let doing = tasks::doing(&s.pool).await?;
+    Ok(Panels::new(
+        s.day,
+        date,
+        now(),
+        &events,
+        &tasks,
+        projects,
+        doing,
+    ))
 }
 
 async fn tv_page(State(s): State<AppState>) -> Response {
@@ -398,6 +407,31 @@ mod tests {
             .await
             .0,
             StatusCode::BAD_REQUEST
+        );
+
+        // Doing now (#25): start on the phone, the TV shows it with a timer.
+        assert_eq!(
+            send(&s, authed(post_form("/admin/tasks/2/start", ""), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(panels.contains(r#"id="doing""#) && panels.contains("data-since="));
+        assert!(
+            panels.contains("Write README"),
+            "a week task shows in the box too"
+        );
+        let page = send(&s, authed(get("/admin"), &c)).await.2;
+        assert!(page.contains(r#"action="/admin/stop""#), "stop button");
+        send(&s, authed(post_form("/admin/stop", ""), &c)).await;
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(!panels.contains("data-since="), "stopped");
+        assert_eq!(
+            send(&s, authed(post_form("/admin/tasks/99/start", ""), &c))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
         );
 
         // Tap to complete, then delete; missing tasks are 404.
