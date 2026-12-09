@@ -558,6 +558,88 @@ mod tests {
         assert!(panels.contains("strip-rblock") && panels.contains("--c: #00aaff"));
         assert!(!panels.contains(">Swim<"), "paused blocks stay off the TV");
 
+        // Doing a block (#39): start it, the TV shows it in flight, Stop asks
+        // for a note on its page, the note is saved with it.
+        assert_eq!(
+            send(&s, authed(post_form("/admin/blocks/8/start", ""), &c))
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        let panels = send(&s, get("/tv/panels")).await.2;
+        assert!(panels.contains(r#"id="doing""#) && panels.contains(">All day<"));
+        let page = send(&s, authed(get("/admin"), &c)).await.2;
+        assert!(page.contains(r#"href="/admin/blocks/8""#) && page.contains("IN FLIGHT"));
+        let (status, headers, _) = send(&s, authed(post_form("/admin/stop", ""), &c)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], "/admin/blocks/8");
+        let (status, _, block) = send(&s, authed(get("/admin/blocks/8"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(block.contains("What did you do / learn?") && block.contains("autofocus"));
+        assert!(
+            send(&s, authed(get("/admin"), &c))
+                .await
+                .2
+                .contains("All day · LANDED"),
+            "Departures asks too"
+        );
+        assert_eq!(
+            send(&s, authed(post_form("/admin/blocks/8/note", "text=+"), &c))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        send(
+            &s,
+            authed(post_form("/admin/blocks/8/note", "text=Read+ch.+4"), &c),
+        )
+        .await;
+        let block = send(&s, authed(get("/admin/blocks/8"), &c)).await.2;
+        assert!(block.contains("Read ch. 4") && !block.contains("autofocus"));
+        assert!(
+            !send(&s, authed(get("/admin"), &c))
+                .await
+                .2
+                .contains("All day · LANDED")
+        );
+
+        // Landing a task can carry a note; un-landing it doesn't add one.
+        send(&s, authed(post_form("/admin/tasks", "title=Fix+bug"), &c)).await;
+        let task_notes = || async {
+            sqlx::query_scalar::<_, String>("SELECT text FROM daily_notes WHERE task_id = 1")
+                .fetch_all(&s.pool)
+                .await
+                .unwrap()
+        };
+        for _ in 0..2 {
+            send(
+                &s,
+                authed(post_form("/admin/tasks/1/toggle", "text=Off+by+one"), &c),
+            )
+            .await;
+        }
+        assert_eq!(task_notes().await, ["Off by one"]);
+
+        // Skipped today shows as CANCELLED.
+        send(&s, authed(post_form("/admin/blocks/8/skip", ""), &c)).await;
+        assert!(
+            send(&s, authed(get("/admin"), &c))
+                .await
+                .2
+                .contains("CANCELLED")
+        );
+        for path in [
+            "/admin/blocks/99/start",
+            "/admin/blocks/99/skip",
+            "/admin/blocks/99/note",
+        ] {
+            assert_eq!(
+                send(&s, authed(post_form(path, "text=x"), &c)).await.0,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+
         // Delete.
         assert_eq!(
             send(&s, authed(post_form("/admin/routine/7/delete", ""), &c))

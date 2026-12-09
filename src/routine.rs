@@ -1,11 +1,14 @@
 //! Weekly routine blocks (#36): a template of fixed blocks on chosen
 //! weekdays. Today's blocks are computed from it, not stored per day.
-//! Edited from the phone in #37, drawn on the TV in #38.
+//! Edited from the phone in #37, drawn on the TV in #38. Started, stopped,
+//! skipped and noted from the phone in #39.
 
-use chrono::{NaiveDate, NaiveTime, Weekday};
+use chrono::{Datelike, NaiveDate, NaiveTime, Weekday};
 use sqlx::SqlitePool;
 
-use crate::calendar::local_to_utc;
+use crate::admin::Status;
+use crate::calendar::{local_midnight, local_to_utc};
+use crate::tasks;
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Block {
@@ -185,6 +188,209 @@ pub async fn add_example(pool: &SqlitePool, now: i64) -> sqlx::Result<bool> {
     }
     tx.commit().await?;
     Ok(true)
+}
+
+// ---------- doing a block (#39) ----------
+
+/// Starts the timer on an active block, stopping whatever was running, and
+/// clears a skip for `date`. Starting the running block changes nothing.
+/// False when the block is missing or paused.
+pub async fn start(pool: &SqlitePool, id: i64, date: NaiveDate, now: i64) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let active: Option<bool> = sqlx::query_scalar("SELECT active FROM routine_blocks WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if active != Some(true) {
+        return Ok(false);
+    }
+    let running: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT block_id FROM time_entries WHERE ended_at IS NULL")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if running == Some(Some(id)) {
+        return Ok(true);
+    }
+    tasks::stop_in(&mut tx, now).await?;
+    sqlx::query("INSERT INTO time_entries (block_id, started_at) VALUES (?, ?)")
+        .bind(id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM block_skips WHERE date = ? AND block_id = ?")
+        .bind(date.to_string())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Records the block as skipped on `date`, or takes that back. False when
+/// there is no such block.
+pub async fn set_skipped(
+    pool: &SqlitePool,
+    id: i64,
+    date: NaiveDate,
+    skipped: bool,
+    now: i64,
+) -> sqlx::Result<bool> {
+    if get(pool, id).await?.is_none() {
+        return Ok(false);
+    }
+    let q = if skipped {
+        sqlx::query(
+            "INSERT OR IGNORE INTO block_skips (date, block_id, created_at) VALUES (?, ?, ?)",
+        )
+        .bind(date.to_string())
+        .bind(id)
+        .bind(now)
+    } else {
+        sqlx::query("DELETE FROM block_skips WHERE date = ? AND block_id = ?")
+            .bind(date.to_string())
+            .bind(id)
+    };
+    q.execute(pool).await?;
+    Ok(true)
+}
+
+/// What I did or learned, on `date`, for a block or a task.
+pub async fn add_note(
+    pool: &SqlitePool,
+    date: NaiveDate,
+    block_id: Option<i64>,
+    task_id: Option<i64>,
+    text: &str,
+    now: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO daily_notes (date, block_id, task_id, text, created_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(date.to_string())
+    .bind(block_id)
+    .bind(task_id)
+    .bind(text)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A block's notes on `date`, oldest first.
+pub async fn notes(pool: &SqlitePool, id: i64, date: NaiveDate) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT text FROM daily_notes WHERE block_id = ? AND date = ? ORDER BY created_at, id",
+    )
+    .bind(id)
+    .bind(date.to_string())
+    .fetch_all(pool)
+    .await
+}
+
+/// A block on a given day: its times and what happened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DayBlock {
+    pub block: Block,
+    /// Unix seconds on that day.
+    pub start: i64,
+    pub end: i64,
+    /// Seconds on its timer that day, a running entry up to `now`.
+    pub logged: i64,
+    /// Its timer ran that day, however briefly.
+    pub started: bool,
+    pub notes: i64,
+    pub skipped: bool,
+    pub running: bool,
+}
+
+impl DayBlock {
+    /// Running → IN FLIGHT; skipped → CANCELLED; timed or noted → LANDED;
+    /// otherwise by the clock: ON TIME, BOARDING, then DELAYED once over.
+    pub fn status(&self, now: i64) -> Status {
+        if self.running {
+            Status::InFlight
+        } else if self.skipped {
+            Status::Cancelled
+        } else if self.started || self.notes > 0 {
+            Status::Landed
+        } else if now < self.start {
+            Status::OnTime
+        } else if now < self.end {
+            Status::Boarding
+        } else {
+            Status::Delayed
+        }
+    }
+
+    /// The phone asks "What did you do / learn?": the block was stopped, or
+    /// its time is over, and it has no note and wasn't skipped.
+    pub fn needs_note(&self, now: i64) -> bool {
+        !self.running && !self.skipped && self.notes == 0 && (self.started || now >= self.end)
+    }
+
+    /// "1 h 05 min logged", empty when nothing was.
+    pub fn logged_label(&self) -> String {
+        let min = self.logged / 60;
+        match (min / 60, min % 60) {
+            (0, 0) => String::new(),
+            (0, m) => format!("{m} min logged"),
+            (h, m) => format!("{h} h {m:02} min logged"),
+        }
+    }
+}
+
+/// Today's active blocks with their times, timer, notes and skips.
+pub async fn day(pool: &SqlitePool, date: NaiveDate, now: i64) -> sqlx::Result<Vec<DayBlock>> {
+    let blocks = for_weekday(pool, date.weekday()).await?;
+    let from = local_midnight(date).timestamp();
+    let to = local_midnight(date + chrono::Days::new(1)).timestamp();
+    let logged: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT block_id, sum(coalesce(ended_at, ?) - started_at)
+         FROM time_entries
+         WHERE block_id IS NOT NULL AND started_at >= ? AND started_at < ?
+         GROUP BY block_id",
+    )
+    .bind(now)
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await?;
+    let date_s = date.to_string();
+    let notes: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT block_id, count(*) FROM daily_notes
+         WHERE date = ? AND block_id IS NOT NULL GROUP BY block_id",
+    )
+    .bind(&date_s)
+    .fetch_all(pool)
+    .await?;
+    let skips: Vec<i64> = sqlx::query_scalar("SELECT block_id FROM block_skips WHERE date = ?")
+        .bind(&date_s)
+        .fetch_all(pool)
+        .await?;
+    let running: Option<i64> =
+        sqlx::query_scalar("SELECT block_id FROM time_entries WHERE ended_at IS NULL")
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    Ok(blocks
+        .into_iter()
+        .filter_map(|b| {
+            let (start, end) = b.times_on(date)?;
+            let id = b.id;
+            let entry = logged.iter().find(|l| l.0 == id);
+            Some(DayBlock {
+                start,
+                end,
+                logged: entry.map_or(0, |l| l.1.max(0)),
+                started: entry.is_some(),
+                notes: notes.iter().find(|n| n.0 == id).map_or(0, |n| n.1),
+                skipped: skips.contains(&id),
+                running: running == Some(id),
+                block: b,
+            })
+        })
+        .collect())
 }
 
 /// Minutes after midnight for "HH:MM".
@@ -476,6 +682,116 @@ mod tests {
         assert!(delete(&pool, id).await.unwrap());
         assert!(!delete(&pool, id).await.unwrap());
         assert_eq!(all(&pool).await.unwrap().len(), EXAMPLE.len() - 1);
+    }
+
+    #[tokio::test]
+    async fn doing_a_block() {
+        let pool = pool().await;
+        let date: NaiveDate = "2026-03-10".parse().unwrap(); // Tuesday
+        let at = |h: i64, m: i64| local_midnight(date).timestamp() + h * 3600 + m * 60;
+        let gym = create(&pool, "Gym", "tue", "07:00", 60, 0).await.unwrap();
+        let rust = create(&pool, "Rust", "tue", "09:00", 60, 0).await.unwrap();
+        let piano = create(&pool, "Piano", "tue", "11:00", 30, 0).await.unwrap();
+        let status = |pool: SqlitePool, now: i64| async move {
+            day(&pool, date, now)
+                .await
+                .unwrap()
+                .iter()
+                .map(|d| {
+                    (
+                        d.block.name.clone(),
+                        d.status(now).label(),
+                        d.needs_note(now),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |n: &str, s: &'static str, ask: bool| (n.to_string(), s, ask);
+
+        assert_eq!(
+            status(pool.clone(), at(6, 0)).await,
+            [
+                row("Gym", "ON TIME", false),
+                row("Rust", "ON TIME", false),
+                row("Piano", "ON TIME", false)
+            ]
+        );
+
+        // Gym: started late, stopped; the phone asks for a note.
+        assert!(start(&pool, gym, date, at(7, 10)).await.unwrap());
+        assert!(start(&pool, gym, date, at(7, 20)).await.unwrap(), "no-op");
+        let doing = tasks::doing(&pool).await.unwrap().unwrap();
+        assert_eq!(
+            (doing.block_id, doing.title.as_str(), doing.since),
+            (Some(gym), "Gym", at(7, 10))
+        );
+        assert_eq!(
+            status(pool.clone(), at(7, 30)).await[0],
+            row("Gym", "IN FLIGHT", false)
+        );
+        // Starting Rust stops Gym.
+        assert!(start(&pool, rust, date, at(8, 0)).await.unwrap());
+        let now = at(8, 30);
+        let d = day(&pool, date, now).await.unwrap();
+        assert_eq!((d[0].logged, d[1].logged), (50 * 60, 30 * 60));
+        assert_eq!(d[0].logged_label(), "50 min logged");
+        assert_eq!(
+            status(pool.clone(), now).await,
+            [
+                row("Gym", "LANDED", true),
+                row("Rust", "IN FLIGHT", false),
+                row("Piano", "ON TIME", false)
+            ]
+        );
+        add_note(&pool, date, Some(gym), None, "Legs, 5x5", now)
+            .await
+            .unwrap();
+        assert_eq!(notes(&pool, gym, date).await.unwrap(), ["Legs, 5x5"]);
+        tasks::stop(&pool, at(10, 0)).await.unwrap();
+
+        // Piano: skipped; then its time passes without asking.
+        assert!(set_skipped(&pool, piano, date, true, now).await.unwrap());
+        assert!(
+            set_skipped(&pool, piano, date, true, now).await.unwrap(),
+            "twice is fine"
+        );
+        assert!(!set_skipped(&pool, 99, date, true, now).await.unwrap());
+        assert_eq!(
+            status(pool.clone(), at(12, 0)).await,
+            [
+                row("Gym", "LANDED", false),
+                row("Rust", "LANDED", true),
+                row("Piano", "CANCELLED", false)
+            ]
+        );
+        assert_eq!(
+            day(&pool, date, at(12, 0)).await.unwrap()[1].logged_label(),
+            "2 h 00 min logged"
+        );
+
+        // A block whose time passed untouched is DELAYED and asks; starting
+        // a skipped block un-skips it.
+        assert!(set_skipped(&pool, piano, date, false, now).await.unwrap());
+        assert_eq!(
+            status(pool.clone(), at(12, 0)).await[2],
+            row("Piano", "DELAYED", true)
+        );
+        set_skipped(&pool, piano, date, true, now).await.unwrap();
+        start(&pool, piano, date, at(12, 5)).await.unwrap();
+        assert_eq!(
+            status(pool.clone(), at(12, 10)).await[2],
+            row("Piano", "IN FLIGHT", false)
+        );
+
+        // Paused or missing blocks can't start.
+        exec(
+            &pool,
+            &format!("UPDATE routine_blocks SET active = 0 WHERE id = {gym}"),
+        )
+        .await
+        .unwrap();
+        assert!(!start(&pool, gym, date, at(13, 0)).await.unwrap());
+        assert!(!start(&pool, 99, date, at(13, 0)).await.unwrap());
     }
 
     #[tokio::test]

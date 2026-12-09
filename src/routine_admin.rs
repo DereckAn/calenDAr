@@ -1,4 +1,5 @@
-//! Phone pages for the weekly routine (#37): add, edit and delete blocks.
+//! Phone pages for the weekly routine (#37): add, edit and delete blocks;
+//! today's page per block (#39): start, skip and "What did you do / learn?".
 //! Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
@@ -14,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{
     AppState,
-    admin::{bad_request, now, server_error},
+    admin::{Status, bad_request, now, server_error, today},
     page,
     routine::{self, Block, DAYS, Edit},
 };
@@ -26,6 +27,15 @@ pub fn routes() -> Router<AppState> {
         .route("/routine/example", post(example))
         .route("/routine/{id}", get(edit_form).post(save))
         .route("/routine/{id}/delete", post(delete))
+        .route("/blocks/{id}", get(day_page))
+        .route("/blocks/{id}/start", post(start))
+        .route("/blocks/{id}/skip", post(skip))
+        .route("/blocks/{id}/unskip", post(unskip))
+        .route("/blocks/{id}/note", post(note))
+}
+
+fn to_admin() -> Response {
+    Redirect::to("/admin").into_response()
 }
 
 fn back() -> Response {
@@ -244,6 +254,140 @@ async fn delete(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
         Ok(true) => back(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => server_error(e),
+    }
+}
+
+// ---------- today's block (#39) ----------
+
+#[derive(Template)]
+#[template(path = "block_day.html")]
+struct DayPage {
+    id: i64,
+    name: String,
+    color: String,
+    active: bool,
+    /// On today's routine: its times and status.
+    today: Option<(String, Status)>,
+    project: Option<String>,
+    logged: String,
+    running: bool,
+    skipped: bool,
+    /// Ask "What did you do / learn?" first thing.
+    ask: bool,
+    notes: Vec<String>,
+}
+
+async fn day_page(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    let (date, now) = (today(), now());
+    let loaded = async {
+        let Some(block) = routine::get(&s.pool, id).await? else {
+            return Ok(None);
+        };
+        let day = routine::day(&s.pool, date, now).await?;
+        let notes = routine::notes(&s.pool, id, date).await?;
+        let doing = crate::tasks::doing(&s.pool).await?;
+        Ok(Some((
+            block,
+            day.into_iter().find(|d| d.block.id == id),
+            notes,
+            doing,
+        )))
+    }
+    .await;
+    let (block, day, notes, doing) = match loaded {
+        Ok(Some(x)) => x,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return server_error(e),
+    };
+    let running = doing.is_some_and(|d| d.block_id == Some(id));
+    page(DayPage {
+        id,
+        today: day.as_ref().map(|d| {
+            (
+                format!("{}–{}", block.start_time, block.end_time()),
+                d.status(now),
+            )
+        }),
+        logged: day.as_ref().map(|d| d.logged_label()).unwrap_or_default(),
+        skipped: day.as_ref().is_some_and(|d| d.skipped),
+        ask: !running && day.as_ref().is_none_or(|d| d.needs_note(now)),
+        running,
+        notes,
+        name: block.name,
+        color: block.color,
+        active: block.active,
+        project: block.project,
+    })
+    .await
+}
+
+fn to_block(id: i64) -> Response {
+    Redirect::to(&format!("/admin/blocks/{id}")).into_response()
+}
+
+async fn start(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    match routine::start(&s.pool, id, today(), now()).await {
+        Ok(true) => to_admin(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+async fn set_skipped(s: &AppState, id: i64, skipped: bool) -> Response {
+    match routine::set_skipped(&s.pool, id, today(), skipped, now()).await {
+        Ok(true) => to_admin(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+async fn skip(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    set_skipped(&s, id, true).await
+}
+
+async fn unskip(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    set_skipped(&s, id, false).await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct NoteForm {
+    pub text: String,
+}
+
+pub const MAX_NOTE: usize = 2000;
+
+/// A note's text, trimmed; None when empty, Err when too long.
+pub fn note_text(f: &NoteForm) -> Result<Option<&str>, Response> {
+    let text = f.text.trim();
+    if text.chars().count() > MAX_NOTE {
+        return Err(bad_request("A note can be up to 2000 characters"));
+    }
+    Ok(Some(text).filter(|t| !t.is_empty()))
+}
+
+async fn note(State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<NoteForm>) -> Response {
+    let text = match note_text(&f) {
+        Ok(Some(t)) => t,
+        Ok(None) => return bad_request("Write what you did or learned"),
+        Err(r) => return r,
+    };
+    match routine::get(&s.pool, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return server_error(e),
+    }
+    match routine::add_note(&s.pool, today(), Some(id), None, text, now()).await {
+        Ok(()) => to_admin(),
+        Err(e) => server_error(e),
+    }
+}
+
+/// Where Stop goes: a stopped block asks for its note (#39).
+pub fn after_stop(stopped: Option<crate::tasks::Doing>) -> Response {
+    match stopped.and_then(|d| d.block_id) {
+        Some(id) => to_block(id),
+        None => to_admin(),
     }
 }
 

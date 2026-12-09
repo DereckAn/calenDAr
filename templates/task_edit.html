@@ -44,10 +44,21 @@
     <button type="submit" class="go">Save</button>
   </form>
 
+  {% if !done %}
+  <form class="edit land" method="post" action="/admin/tasks/{{ id }}/toggle">
+    <label>What did you do / learn? <small>optional, saved when it lands</small>
+      <textarea name="text" rows="3" maxlength="2000"></textarea>
+    </label>
+    <button type="submit" class="ghost">Mark landed</button>
+  </form>
+  {% endif %}
+
   <div class="edit-actions">
+    {% if done %}
     <form method="post" action="/admin/tasks/{{ id }}/toggle">
-      <button type="submit" class="ghost">{% if done %}Mark not done{% else %}Mark landed{% endif %}</button>
+      <button type="submit" class="ghost">Mark not done</button>
     </form>
+    {% endif %}
     <form method="post" action="/admin/tasks/{{ id }}/delete" onsubmit="return confirm('Delete this task?')">
       <button type="submit" class="ghost danger">Delete</button>
     </form>

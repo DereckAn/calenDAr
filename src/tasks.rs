@@ -273,30 +273,47 @@ pub async fn toggle_done(pool: &SqlitePool, id: i64, now: i64) -> sqlx::Result<b
     Ok(changed == 1)
 }
 
-/// What I'm doing right now (#25): the task with the running time entry.
+/// What I'm doing right now (#25): the task or routine block (#39) with the
+/// running time entry.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Doing {
-    pub task_id: i64,
+    pub task_id: Option<i64>,
+    pub block_id: Option<i64>,
+    /// The task's title or the block's name.
     pub title: String,
     pub project: Option<String>,
     /// Unix seconds, when this run started.
     pub since: i64,
 }
 
+impl Doing {
+    /// Its page on the phone.
+    pub fn href(&self) -> String {
+        match (self.task_id, self.block_id) {
+            (Some(t), _) => format!("/admin/tasks/{t}"),
+            (_, Some(b)) => format!("/admin/blocks/{b}"),
+            _ => "/admin".into(),
+        }
+    }
+}
+
 pub async fn doing(pool: &SqlitePool) -> sqlx::Result<Option<Doing>> {
     sqlx::query_as::<_, Doing>(
-        "SELECT t.id AS task_id, t.title, p.name AS project, e.started_at AS since
+        "SELECT e.task_id, e.block_id, coalesce(t.title, b.name) AS title,
+                p.name AS project, e.started_at AS since
          FROM time_entries e
-         JOIN tasks t ON t.id = e.task_id
-         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN tasks t ON t.id = e.task_id
+         LEFT JOIN routine_blocks b ON b.id = e.block_id
+         LEFT JOIN projects p ON p.id = coalesce(t.project_id, b.project_id)
          WHERE e.ended_at IS NULL",
     )
     .fetch_optional(pool)
     .await
 }
 
-/// Ends the running time entry and puts its task back to 'todo'.
-async fn stop_in(tx: &mut Transaction<'_, Sqlite>, now: i64) -> sqlx::Result<bool> {
+/// Ends the running time entry (task or block) and puts its task back to
+/// 'todo'.
+pub(crate) async fn stop_in(tx: &mut Transaction<'_, Sqlite>, now: i64) -> sqlx::Result<bool> {
     let ended = sqlx::query("UPDATE time_entries SET ended_at = ? WHERE ended_at IS NULL")
         .bind(now)
         .execute(&mut **tx)
@@ -571,7 +588,8 @@ mod tests {
         assert_eq!(
             doing(&pool).await.unwrap(),
             Some(Doing {
-                task_id: a,
+                task_id: Some(a),
+                block_id: None,
                 title: "Rust book".into(),
                 project: None,
                 since: 100

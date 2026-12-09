@@ -365,6 +365,27 @@ p { color: var(--muted); }
 .edit label.check { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 .edit label.check input { appearance: auto; width: 1.25rem; height: 1.25rem; padding: 0; accent-color: var(--amber); }
 .title-row + .cols { margin-top: 1.25rem; }
+
+/* Doing a block (#39) */
+.ask {
+  display: flex;
+  align-items: stretch;
+  margin-top: 1rem;
+  border: 1px solid var(--amber);
+}
+.ask a { flex: 1; min-width: 0; padding: 0.6rem 0.75rem; text-decoration: none; }
+.ask a span { display: block; }
+.ask-label { font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); }
+.ask a span + span { margin-top: 0.2rem; }
+.ask form { display: flex; margin: 0; }
+.board .ask .ghost { width: auto; border: none; border-left: 1px solid var(--b-line); padding: 0 0.9rem; }
+.block-title { display: flex; align-items: center; gap: 0.6rem; }
+.block-title i { flex: none; width: 0.9rem; height: 0.9rem; }
+.block-meta { margin: 0.5rem 0 0; color: var(--b-muted); font-size: 13px; line-height: 1.7; }
+.block-meta .tag { margin-left: 0.4rem; }
+.notes { list-style: none; margin: 0; padding: 0; }
+.notes li { padding: 0.6rem 0; border-bottom: 1px solid var(--b-row); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.edit.land { margin-top: 1.5rem; }
 .edit-actions form { flex: 1; }
 .board .ghost {
   height: 2.75rem;

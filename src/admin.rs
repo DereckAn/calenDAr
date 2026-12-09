@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::{
     AppState, auth,
     calendar::local_to_utc,
-    page, routine_admin,
+    page, routine, routine_admin,
     tasks::{self, Edit, HORIZONS, Task},
 };
 
@@ -34,7 +34,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .layer(middleware::from_fn_with_state(state, auth::require_admin))
 }
 
-fn today() -> NaiveDate {
+pub(crate) fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
@@ -79,6 +79,8 @@ pub enum Status {
     Ready,
     Scheduled,
     Standby,
+    /// A routine block I skipped (#39).
+    Cancelled,
 }
 
 impl Status {
@@ -92,6 +94,7 @@ impl Status {
             Status::Ready => "READY",
             Status::Scheduled => "SCHEDULED",
             Status::Standby => "STANDBY",
+            Status::Cancelled => "CANCELLED",
         }
     }
 
@@ -102,7 +105,7 @@ impl Status {
             Status::Delayed => "delayed",
             Status::Boarding | Status::InFlight => "boarding",
             Status::OnTime | Status::Ready | Status::Scheduled => "open",
-            Status::Standby => "standby",
+            Status::Standby | Status::Cancelled => "standby",
         }
     }
 }
@@ -200,10 +203,47 @@ struct Group {
     rows: Vec<Row>,
 }
 
+/// Today's routine block on the board (#39).
+struct BlockRow {
+    id: i64,
+    color: String,
+    name: String,
+    time: String,
+    meta: String,
+    status: Status,
+    /// Skipped today: drawn dim.
+    off: bool,
+}
+
+fn block_rows(day: &[routine::DayBlock], now: i64) -> Vec<BlockRow> {
+    day.iter()
+        .map(|d| {
+            let b = &d.block;
+            let mut meta = vec![format!("to {}", b.end_time())];
+            meta.extend(Some(d.logged_label()).filter(|l| !l.is_empty()));
+            meta.extend(b.project.clone());
+            BlockRow {
+                id: b.id,
+                color: b.color.clone(),
+                name: b.name.clone(),
+                time: b.start_time.clone(),
+                meta: meta.join(" · "),
+                status: d.status(now),
+                off: d.skipped,
+            }
+        })
+        .collect()
+}
+
 #[derive(Template)]
 #[template(path = "admin.html")]
 struct ListPage {
     doing: Option<tasks::Doing>,
+    /// Today's routine blocks.
+    blocks: Vec<BlockRow>,
+    /// The block to ask "What did you do / learn?" about: the one that
+    /// ended or stopped last. Older ones wait in the Routine list.
+    ask: Option<(i64, String, Status)>,
     segments: [(&'static str, &'static str); 4],
     groups: Vec<Group>,
     empty: bool,
@@ -285,16 +325,25 @@ async fn list(State(s): State<AppState>) -> Response {
         ])
     }
     .await;
-    let doing = match tasks::doing(&s.pool).await {
-        Ok(d) => d,
-        Err(e) => return server_error(e),
+    let (doing, day) = match (
+        tasks::doing(&s.pool).await,
+        routine::day(&s.pool, date, now).await,
+    ) {
+        (Ok(d), Ok(day)) => (d, day),
+        (Err(e), _) | (_, Err(e)) => return server_error(e),
     };
     match result {
         Ok(groups) => {
-            let empty = groups.iter().all(|g| g.rows.is_empty());
+            let empty = groups.iter().all(|g| g.rows.is_empty()) && day.is_empty();
             let local = Local::now();
             page(ListPage {
                 doing,
+                blocks: block_rows(&day, now),
+                ask: day
+                    .iter()
+                    .filter(|d| d.needs_note(now))
+                    .max_by_key(|d| (d.started, d.end))
+                    .map(|d| (d.block.id, d.block.name.clone(), d.status(now))),
                 segments: SEGMENTS,
                 groups,
                 empty,
@@ -341,8 +390,32 @@ async fn quick_add(State(s): State<AppState>, Form(f): Form<QuickAdd>) -> Respon
     }
 }
 
-async fn toggle(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
-    match tasks::toggle_done(&s.pool, id, now()).await {
+/// Done / not done. Landing a task can carry a note on what I did (#39).
+async fn toggle(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<routine_admin::NoteForm>,
+) -> Response {
+    let note = match routine_admin::note_text(&f) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let result = async {
+        if !tasks::toggle_done(&s.pool, id, now()).await? {
+            return Ok(false);
+        }
+        if let Some(text) = note {
+            let landed = tasks::get(&s.pool, id)
+                .await?
+                .is_some_and(|t| t.status == "done");
+            if landed {
+                routine::add_note(&s.pool, today(), None, Some(id), text, now()).await?;
+            }
+        }
+        Ok(true)
+    }
+    .await;
+    match result {
         Ok(true) => back_to_list(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => server_error(e),
@@ -358,10 +431,15 @@ async fn start(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
     }
 }
 
-/// Stops the running timer; nothing running is fine too.
+/// Stops the running timer; nothing running is fine too. A routine block
+/// goes on to its page to ask what I did (#39).
 async fn stop(State(s): State<AppState>) -> Response {
+    let stopped = match tasks::doing(&s.pool).await {
+        Ok(d) => d,
+        Err(e) => return server_error(e),
+    };
     match tasks::stop(&s.pool, now()).await {
-        Ok(_) => back_to_list(),
+        Ok(_) => routine_admin::after_stop(stopped),
         Err(e) => server_error(e),
     }
 }

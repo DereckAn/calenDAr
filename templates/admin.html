@@ -14,11 +14,18 @@
 
   {% if let Some(d) = doing %}
   <section class="inflight" aria-label="Doing now">
-    <a href="/admin/tasks/{{ d.task_id }}">
+    <a href="{{ d.href() }}">
       <span class="inflight-label">In flight · <span data-since="{{ d.since }}"></span></span>
       <span class="inflight-title">{{ d.title }}</span>
     </a>
     <form method="post" action="/admin/stop"><button type="submit" class="stop">■ Stop</button></form>
+  </section>
+  {% endif %}
+
+  {% if let Some((id, name, status)) = ask %}
+  <section class="ask" aria-label="Log {{ name }}">
+    <a href="/admin/blocks/{{ id }}"><span class="ask-label">{{ name }} · {{ status.label() }}</span><span>What did you do / learn?</span></a>
+    <form method="post" action="/admin/blocks/{{ id }}/skip"><button type="submit" class="ghost">Skipped</button></form>
   </section>
   {% endif %}
 
@@ -39,6 +46,24 @@
   <p class="empty-board">No departures. Add a task above.</p>
   {% else %}
   <div class="cols" aria-hidden="true"><span></span><span>Time</span><span>Task</span><span>Status</span></div>
+  {% endif %}
+
+  {% if !blocks.is_empty() %}
+  <section class="group">
+    <h2>Routine</h2>
+    <ul class="rows">
+      {% for b in blocks %}
+      <li class="row{% if b.off %} done off{% endif %}">
+        <span class="swatch" style="background: {{ b.color }}" aria-hidden="true"></span>
+        <a href="/admin/blocks/{{ b.id }}">
+          <span class="t">{{ b.time }}</span>
+          <span class="name">{{ b.name }}<small>{{ b.meta }}</small></span>
+        </a>
+        <span class="tag {{ b.status.class() }}">{{ b.status.label() }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
   {% endif %}
 
   {% for g in groups %}{% if !g.rows.is_empty() %}

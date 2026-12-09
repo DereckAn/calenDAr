@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · {{ name }}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin">← Departures</a><a href="/admin/routine/{{ id }}">Edit block</a></div>
+  <h1 class="edit-title block-title"><i style="background: {{ color }}" aria-hidden="true"></i>{{ name }}</h1>
+  <p class="block-meta">
+    {% if let Some((time, status)) = today %}{{ time }} <span class="tag {{ status.class() }}">{{ status.label() }}</span>{% else %}Not on today's routine{% endif %}
+    {% if let Some(p) = project %}<br>{{ p }}{% endif %}
+    {% if !logged.is_empty() %}<br>{{ logged }}{% endif %}
+  </p>
+
+  {% if running %}
+  <form class="run" method="post" action="/admin/stop"><button type="submit" class="stop">■ Stop timer</button></form>
+  {% else if active && !ask %}
+  <form class="run" method="post" action="/admin/blocks/{{ id }}/start"><button type="submit" class="go">▶ Start now</button></form>
+  {% endif %}
+
+  <form class="edit" method="post" action="/admin/blocks/{{ id }}/note">
+    <label>What did you do / learn?
+      <textarea name="text" rows="4" maxlength="2000" required{% if ask %} autofocus{% endif %}></textarea>
+    </label>
+    <button type="submit" class="go">Save note</button>
+  </form>
+
+  {% if !notes.is_empty() %}
+  <section class="group">
+    <h2>Today's notes</h2>
+    <ul class="notes">{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  </section>
+  {% endif %}
+
+  {% if today.is_some() && !running %}
+  <div class="edit-actions">
+    {% if ask && active %}
+    <form method="post" action="/admin/blocks/{{ id }}/start"><button type="submit" class="ghost">▶ Start again</button></form>
+    {% endif %}
+    {% if skipped %}
+    <form method="post" action="/admin/blocks/{{ id }}/unskip"><button type="submit" class="ghost">Not skipped</button></form>
+    {% else %}
+    <form method="post" action="/admin/blocks/{{ id }}/skip"><button type="submit" class="ghost">Skipped today</button></form>
+    {% endif %}
+  </div>
+  {% endif %}
+</main>
+{% endblock %}
