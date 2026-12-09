@@ -1,6 +1,7 @@
 mod admin;
 mod auth;
 mod calendar;
+mod routine;
 mod tasks;
 mod tv;
 

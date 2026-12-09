@@ -109,7 +109,7 @@ flowchart LR
 
 ## 4. Code layout
 
-**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/login`, `/admin`, `/api/health`, static files) and a router test. `src/tv.rs` has the TV page: the board rows and their statuses, the day strip's hour range (`DAY_START` / `DAY_END`) and block layout (positions, stacked lanes for overlaps), and the project bars. `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/admin.rs` has the admin pages and their form validation. `src/tasks.rs` has the task model and its queries: today, upcoming, by horizon, project progress, doing now / start / stop (one running time entry), create, edit (finds or creates the project), toggle done, delete. `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
+**Today:** `src/main.rs` has env config, app state, SQLite connect + migrations, routes (`/tv`, `/login`, `/admin`, `/api/health`, static files) and a router test. `src/tv.rs` has the TV page: the board rows and their statuses, the day strip's hour range (`DAY_START` / `DAY_END`) and block layout (positions, stacked lanes for overlaps), and the project bars. `src/calendar.rs` has the ICS sync: fetch, parse + expand, store, and today's query. `src/auth.rs` has the admin PIN: constant-time PIN check, HMAC-signed session cookie, wrong-PIN limit and the guard on everything under `/admin`. `src/admin.rs` has the admin pages and their form validation. `src/tasks.rs` has the task model and its queries: today, upcoming, by horizon, project progress, doing now / start / stop (one running time entry), create, edit (finds or creates the project), toggle done, delete. `src/routine.rs` has routine blocks: blocks for a weekday and their times on a date (#36). `migrations/0001_events.sql` creates the `events` cache, `0002_tasks.sql` projects, tasks and time entries, `0003_routine.sql` routine blocks, daily notes, daily reviews and `block_id` on time entries; `tests/fixtures/sample.ics` is the test calendar. The TV's data panels are askama macros in `templates/tv_parts.html`, rendered by the full page (`tv.html`) and by the `/tv/panels` fragment (`tv_panels.html`). Templates and CSS are compiled into the binary (askama, `include_str!`), so the deploy is a single file.
 
 **Planned:** split `main.rs` into modules as features land:
 
@@ -143,7 +143,7 @@ data/                # SQLite file + backups (gitignored)
 
 ## 5. Data model
 
-Built so far: `EVENT` (#18), `PROJECT`, `TASK`, `TIME_ENTRY` (#21). The rest is planned. Times are Unix seconds (`int`); dates are local `YYYY-MM-DD` text.
+Built so far: `EVENT` (#18), `PROJECT`, `TASK`, `TIME_ENTRY` (#21), `ROUTINE_BLOCK`, `DAILY_NOTE`, `DAILY_REVIEW` and `TIME_ENTRY.block_id` (#36). The rest (study) is planned. Times are Unix seconds (`int`); dates are local `YYYY-MM-DD` text.
 
 ```mermaid
 erDiagram
@@ -244,14 +244,14 @@ erDiagram
 - **Today's tasks** (`tasks::today`): open tasks planned for that day or carried over from earlier days, open tasks due that day or earlier, tasks scheduled within the day (appointments, done or not) and tasks finished that day. Scheduled ones first by time, then by deadline. `Task::is_overdue` marks carried-over and past-deadline ones.
 - `TASK.horizon`: `today` | `week` | `month` | `someday`; `horizon_date` is that day, or the week's / month's first day. `duration_min` is the estimate, and the length once scheduled.
 - One-off appointments ("Dentist 16:00") are tasks with a `scheduled_start`: no separate table for my own events. Giving a task a time pins it to that day (`horizon = today`, `horizon_date` = that day); otherwise saving snaps `horizon_date` to the day, the week's Monday or the month's first day.
-- "Doing now" = the one `TIME_ENTRY` with no `ended_at`. It belongs to a task **or** a routine block (exactly one of `task_id` / `block_id`).
-- `ROUTINE_BLOCK` is a weekly template: fixed start time and duration on chosen weekdays (`weekdays` like `mon,tue,wed`). Today's blocks are computed from it, not stored per day. A block can link to one project (several "Projects" blocks are fine) or one study topic.
-- `DAILY_NOTE` is what I write after a block or task: what I did / learned. Skipped blocks have no time entry.
-- `DAILY_REVIEW` is one row per day: the stats used and Claude's summary. Regenerating overwrites it.
+- "Doing now" = the one `TIME_ENTRY` with no `ended_at`. It belongs to a task **or** a routine block: the database enforces exactly one of `task_id` / `block_id`. Deleting a block deletes its time entries.
+- `ROUTINE_BLOCK` is a weekly template: fixed start time (local `HH:MM`) and duration on chosen weekdays (`weekdays` like `mon,tue,wed`; the database checks both formats). Today's blocks are computed from it, not stored per day (`routine::for_weekday`: active blocks for that weekday, by start time; `Block::times_on` gives a date's start and end). A block can link to one project (several "Projects" blocks are fine) or one study topic, not both. `topic_id` has no foreign key yet: the topics table comes with #26. Turn a block off with `active` rather than deleting it, so its history stays.
+- `DAILY_NOTE` is what I write after a block or task: what I did / learned (text can't be empty). Notes stay when their block or task is deleted. Skipped blocks have no time entry.
+- `DAILY_REVIEW` is one row per day (`date` is the key): the stats used (`stats_json`, checked to be valid JSON) and Claude's summary. Regenerating overwrites it.
 - `EVENT` is a cache of the ICS feeds (#18), one row per occurrence. `calendar` is the feed's position in `CALENDAR_ICS_URLS`; `start_at` / `end_at` are Unix seconds; all-day events run from local midnight to local midnight. Rebuilt on each sync, never edited by hand.
 - `CARD.fsrs_state` holds the FSRS fields (stability, difficulty, reps, lapses, state).
 
-Still to come: #36 (routine and review, adds `block_id` to `TIME_ENTRY`) and #26 (study).
+Still to come: #26 (study).
 
 ---
 
