@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · Plan {{ date }}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin">← Departures</a><span>Plan · day</span></div>
+  <nav class="day-nav" aria-label="Day">
+    <a class="link" href="{{ prev }}" aria-label="Previous day">‹</a>
+    <h1>{{ label }}{% if !relative.is_empty() %}<small>{{ relative }}</small>{% endif %}</h1>
+    <a class="link" href="{{ next }}" aria-label="Next day">›</a>
+  </nav>
+  {% if let Some(href) = today_href %}<p class="day-today"><a class="link" href="{{ href }}">Back to today</a></p>{% endif %}
+
+  {% if let Some(p) = picked %}
+  <section class="pick" id="set" aria-label="Set a time for {{ p.title }}">
+    <h2>{{ p.title }}</h2>
+    <form class="edit" method="post" action="/admin/plan/tasks/{{ p.id }}/time">
+      <input type="hidden" name="date" value="{{ date }}">
+      <div class="pair">
+        <label>Departs at <input type="time" name="time" value="{{ p.time }}" autofocus></label>
+        <label>Minutes <input type="number" name="duration" value="{{ p.duration }}" min="1" max="1440" inputmode="numeric"></label>
+      </div>
+      <div class="pick-actions">
+        <button type="submit" class="go">Set time</button>
+        {% if p.scheduled %}<button type="submit" name="clear" value="1" class="ghost">No time</button>{% endif %}
+      </div>
+    </form>
+    <p class="pick-links"><a class="link" href="/admin/tasks/{{ p.id }}">Edit task</a><a class="link" href="/admin/plan/day?date={{ date }}">Close</a></p>
+  </section>
+  {% endif %}
+
+  {% if !all_day.is_empty() %}
+  <ul class="all-day-list" aria-label="All day">
+    {% for t in all_day %}<li>{{ t }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  <section class="plan-tl" aria-label="Timeline" style="height: {{ height }}">
+    {% for m in marks %}<span class="tl-hour" style="top: {{ m.top }}">{{ m.label }}</span>{% endfor %}
+    <div class="tl-lane tl-blocks">
+      {% for p in blocks %}
+      <a class="tl-item block{% if p.item.short() %} short{% endif %}" href="{{ p.href }}" style="{{ p.style }}; --c: {{ p.item.color }}">
+        <span class="tl-name">{{ p.item.title }}</span><span class="tl-time">{{ p.item.time() }}</span>
+      </a>
+      {% endfor %}
+    </div>
+    <div class="tl-lane tl-items">
+      {% for p in items %}
+      {% if p.item.kind == Kind::Event %}
+      <div class="tl-item event{% if p.item.short() %} short{% endif %}" style="{{ p.style }}">
+        <span class="tl-name">{{ p.item.title }}</span><span class="tl-time">{{ p.item.time() }}</span>
+      </div>
+      {% else %}
+      <a class="tl-item task{% if p.item.done %} done{% endif %}{% if p.item.short() %} short{% endif %}" href="{{ p.href }}" style="{{ p.style }}">
+        <span class="tl-name">{{ p.item.title }}</span><span class="tl-time">{{ p.item.time() }}</span>
+      </a>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% if let Some(top) = now_top %}<span class="tl-now" style="top: {{ top }}" aria-label="Now"></span>{% endif %}
+  </section>
+
+  <section class="group">
+    <h2>No time yet</h2>
+    {% if unscheduled.is_empty() %}
+    <p class="empty-board">Every task on this day has a time.</p>
+    {% else %}
+    <ul class="rows">
+      {% for r in unscheduled %}
+      <li class="row">
+        <span class="plus" aria-hidden="true">+</span>
+        <a href="/admin/plan/day?date={{ date }}&task={{ r.id }}#set">
+          <span class="t">{{ r.time }}</span>
+          <span class="name">{{ r.title }}{% if !r.meta.is_empty() %}<small>{{ r.meta }}</small>{% endif %}</span>
+        </a>
+        <span class="tag {{ r.status.class() }}">{{ r.status.label() }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <form class="edit plan-add" method="post" action="/admin/plan/day/tasks">
+    <h2>Add to this day</h2>
+    <input type="hidden" name="date" value="{{ date }}">
+    <label>Title <input name="title" required maxlength="200" autocomplete="off"></label>
+    <div class="pair">
+      <label>Departs at <input type="time" name="time"></label>
+      <label>Minutes <input type="number" name="duration" min="1" max="1440" inputmode="numeric"></label>
+    </div>
+    <button type="submit" class="go">Add</button>
+  </form>
+</main>
+{% endblock %}

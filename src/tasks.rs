@@ -101,6 +101,86 @@ pub async fn today(pool: &SqlitePool, date: NaiveDate) -> sqlx::Result<Vec<Task>
     .await
 }
 
+/// Tasks with a time on `date`, done or not, by time (#57).
+pub async fn scheduled_on(pool: &SqlitePool, date: NaiveDate) -> sqlx::Result<Vec<Task>> {
+    let start = local_midnight(date).timestamp();
+    let end = local_midnight(date + Days::new(1)).timestamp();
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.scheduled_start >= ?1 AND t.scheduled_start < ?2
+         ORDER BY t.scheduled_start, t.id"
+    )))
+    .bind(start)
+    .bind(end)
+    .fetch_all(pool)
+    .await
+}
+
+/// Open tasks on `date` without a time yet (#57): planned for that day or
+/// due that day. With `carry` (the day is today) also the ones carried over
+/// from earlier days and the overdue ones, as in `today`.
+pub async fn unscheduled_on(
+    pool: &SqlitePool,
+    date: NaiveDate,
+    carry: bool,
+) -> sqlx::Result<Vec<Task>> {
+    let op = if carry { "<=" } else { "=" };
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.status != 'done' AND t.scheduled_start IS NULL
+           AND ((t.horizon = 'today' AND t.horizon_date {op} ?1) OR t.due_date {op} ?1)
+         ORDER BY t.due_date IS NULL, t.due_date, t.horizon_date, t.id"
+    )))
+    .bind(ymd(date))
+    .fetch_all(pool)
+    .await
+}
+
+/// Puts a task on `date`, at `start` (Unix seconds) or without a time, with
+/// its length (#57). False when the task is missing.
+pub async fn set_time(
+    pool: &SqlitePool,
+    id: i64,
+    date: NaiveDate,
+    start: Option<i64>,
+    duration_min: Option<i64>,
+) -> sqlx::Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE tasks SET scheduled_start = ?, duration_min = ?, horizon = 'today', horizon_date = ?
+         WHERE id = ?",
+    )
+    .bind(start)
+    .bind(duration_min)
+    .bind(ymd(date))
+    .bind(id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(changed == 1)
+}
+
+/// Adds a task straight onto `date`, with or without a time (#57).
+pub async fn create_on(
+    pool: &SqlitePool,
+    title: &str,
+    date: NaiveDate,
+    start: Option<i64>,
+    duration_min: Option<i64>,
+    now: i64,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO tasks (title, horizon, horizon_date, scheduled_start, duration_min, created_at)
+         VALUES (?, 'today', ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(title)
+    .bind(ymd(date))
+    .bind(start)
+    .bind(duration_min)
+    .bind(now)
+    .fetch_one(pool)
+    .await
+}
+
 /// Open tasks planned for a day after `date`, soonest first.
 pub async fn upcoming(pool: &SqlitePool, date: NaiveDate) -> sqlx::Result<Vec<Task>> {
     sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
@@ -713,5 +793,82 @@ mod tests {
         );
         assert!(get(&pool, id).await.unwrap().is_none());
         assert!(!toggle_done(&pool, id, 70).await.unwrap(), "missing task");
+    }
+
+    #[tokio::test]
+    async fn plan_a_day() {
+        let pool = pool().await;
+        let tue = at(DAY, 16, 0);
+        insert(
+            &pool,
+            &format!(
+                "('Planned, no time', 'today', '{DAY}', NULL, NULL, 'todo', NULL, 0),
+             ('Due that day', 'week', '2026-03-09', '{DAY}', NULL, 'todo', NULL, 0),
+             ('Carried over', 'today', '2026-03-08', NULL, NULL, 'todo', NULL, 0),
+             ('Dentist', 'today', '{DAY}', NULL, {tue}, 'todo', NULL, 0),
+             ('Done, no time', 'today', '{DAY}', NULL, NULL, 'done', 5, 0),
+             ('Next day', 'today', '2026-03-11', NULL, NULL, 'todo', NULL, 0)"
+            ),
+        )
+        .await
+        .unwrap();
+        let titles = |v: Vec<Task>| v.into_iter().map(|t| t.title).collect::<Vec<_>>();
+        let day = date(DAY);
+
+        assert_eq!(titles(scheduled_on(&pool, day).await.unwrap()), ["Dentist"]);
+        assert_eq!(
+            titles(unscheduled_on(&pool, day, false).await.unwrap()),
+            ["Due that day", "Planned, no time"],
+            "another day: only that day's"
+        );
+        assert_eq!(
+            titles(unscheduled_on(&pool, day, true).await.unwrap()),
+            ["Due that day", "Carried over", "Planned, no time"],
+            "today: carried over too"
+        );
+
+        // Give the carried-over one a time on the 11th: it moves there.
+        let wed = date("2026-03-11");
+        assert!(
+            set_time(&pool, 3, wed, Some(at("2026-03-11", 9, 0)), Some(45))
+                .await
+                .unwrap()
+        );
+        let t = get(&pool, 3).await.unwrap().unwrap();
+        assert_eq!(
+            (t.horizon_date.as_deref(), t.duration_min),
+            (Some("2026-03-11"), Some(45))
+        );
+        assert_eq!(
+            titles(scheduled_on(&pool, wed).await.unwrap()),
+            ["Carried over"]
+        );
+        // Clearing the time keeps it on that day.
+        set_time(&pool, 3, wed, None, Some(45)).await.unwrap();
+        assert_eq!(
+            titles(unscheduled_on(&pool, wed, false).await.unwrap()),
+            ["Carried over", "Next day"]
+        );
+        assert!(!set_time(&pool, 99, wed, None, None).await.unwrap());
+
+        let id = create_on(
+            &pool,
+            "Call mum",
+            wed,
+            Some(at("2026-03-11", 18, 0)),
+            Some(20),
+            0,
+        )
+        .await
+        .unwrap();
+        let t = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                t.horizon.as_str(),
+                t.horizon_date.as_deref(),
+                t.duration_min
+            ),
+            ("today", Some("2026-03-11"), Some(20))
+        );
     }
 }

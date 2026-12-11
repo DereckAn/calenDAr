@@ -2,6 +2,7 @@ mod admin;
 mod auth;
 mod calendar;
 mod claude;
+mod plan_admin;
 mod review;
 mod review_admin;
 mod routine;
@@ -776,6 +777,154 @@ mod tests {
         );
         assert_eq!(
             send(&s, authed(post_form("/admin/routine/7/delete", ""), &c))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_tomorrow_from_the_phone() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let today = chrono::Local::now().date_naive();
+        let tomorrow = today + chrono::Days::new(1);
+        let day = |d: chrono::NaiveDate| format!("/admin/plan/day?date={d}");
+
+        assert_eq!(
+            send(&s, get("/admin/plan/day")).await.0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            send(&s, post_form("/admin/plan/day/tasks", "title=x"))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Today by default, linked from Departures.
+        assert!(
+            send(&s, authed(get("/admin"), &c))
+                .await
+                .2
+                .contains(r#"href="/admin/plan/day""#)
+        );
+        let (status, _, page) = send(&s, authed(get("/admin/plan/day"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("<small>Today</small>") && page.contains("tl-now"));
+
+        // Tomorrow: a block from the routine, a task added with a time, one
+        // without.
+        let code = routine::day_code(tomorrow.weekday());
+        let block =
+            format!("name=Piano&color=%2300aaff&{code}=on&start_time=19:00&duration=45&active=on");
+        send(&s, authed(post_form("/admin/routine", &block), &c)).await;
+        let (status, headers, _) = send(
+            &s,
+            authed(
+                post_form(
+                    "/admin/plan/day/tasks",
+                    &format!("date={tomorrow}&title=Dentist&time=09:30&duration=60"),
+                ),
+                &c,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], day(tomorrow).as_str());
+        send(
+            &s,
+            authed(
+                post_form(
+                    "/admin/plan/day/tasks",
+                    &format!("date={tomorrow}&title=Write+README"),
+                ),
+                &c,
+            ),
+        )
+        .await;
+        let page = send(&s, authed(get(&day(tomorrow)), &c)).await.2;
+        assert!(page.contains("<small>Tomorrow</small>") && !page.contains("tl-now"));
+        assert!(
+            page.contains("Piano") && page.contains("19:00–19:45"),
+            "{page}"
+        );
+        assert!(page.contains("Dentist") && page.contains("09:30–10:30"));
+        let (tl, list) = page.split_once("No time yet").unwrap();
+        assert!(tl.contains("Dentist") && !tl.contains("Write README"));
+        assert!(list.contains("Write README") && !list.contains("Dentist"));
+
+        // Tap the unscheduled one, give it a time: it joins the timeline.
+        let page = send(&s, authed(get(&format!("{}&task=2", day(tomorrow))), &c))
+            .await
+            .2;
+        assert!(page.contains(r#"action="/admin/plan/tasks/2/time""#));
+        assert!(!page.contains(r#"name="clear""#), "no time to clear yet");
+        let set = format!("date={tomorrow}&time=14:00&duration=90");
+        let (status, headers, _) =
+            send(&s, authed(post_form("/admin/plan/tasks/2/time", &set), &c)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], day(tomorrow).as_str());
+        let page = send(&s, authed(get(&day(tomorrow)), &c)).await.2;
+        assert!(
+            page.contains("14:00–15:30") && page.contains("Every task on this day has a time.")
+        );
+
+        // "No time" takes it off the timeline but keeps it on the day.
+        let clear = format!("date={tomorrow}&time=14:00&duration=90&clear=1");
+        send(
+            &s,
+            authed(post_form("/admin/plan/tasks/2/time", &clear), &c),
+        )
+        .await;
+        let page = send(&s, authed(get(&day(tomorrow)), &c)).await.2;
+        assert!(
+            page.split_once("No time yet")
+                .unwrap()
+                .1
+                .contains("Write README")
+        );
+
+        // Bad input is refused; missing tasks and bad dates are 404.
+        for body in [
+            format!("date={tomorrow}&time=25:00"),
+            format!("date={tomorrow}&duration=0"),
+            "date=nope&time=10:00".to_string(),
+        ] {
+            assert_eq!(
+                send(&s, authed(post_form("/admin/plan/tasks/2/time", &body), &c))
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            send(
+                &s,
+                authed(
+                    post_form("/admin/plan/day/tasks", &format!("date={tomorrow}&title=+")),
+                    &c
+                )
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &s,
+                authed(
+                    post_form("/admin/plan/tasks/99/time", &format!("date={tomorrow}")),
+                    &c
+                )
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&s, authed(get("/admin/plan/day?date=2026-02-30"), &c))
                 .await
                 .0,
             StatusCode::NOT_FOUND

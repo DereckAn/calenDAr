@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::{
     AppState, auth,
     calendar::local_to_utc,
-    page, review_admin, routine, routine_admin,
+    page, plan_admin, review_admin, routine, routine_admin,
     tasks::{self, Edit, HORIZONS, Task},
 };
 
@@ -31,6 +31,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/stop", post(stop))
         .merge(routine_admin::routes())
         .merge(review_admin::routes())
+        .merge(plan_admin::routes())
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn_with_state(state, auth::require_admin))
 }
@@ -256,7 +257,7 @@ struct ListPage {
 
 /// "1 h 30 min · due Mar 20 · calenDAr", plus the time when the time column
 /// shows only the day.
-fn meta(t: &Task, date: NaiveDate) -> String {
+pub(crate) fn meta(t: &Task, date: NaiveDate) -> String {
     let mut parts = Vec::new();
     if let Some(local) = t
         .scheduled_start

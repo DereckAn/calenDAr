@@ -218,6 +218,19 @@ pub fn spawn_sync(pool: SqlitePool, urls: Vec<String>) {
 /// Today's cached events, all-day first.
 pub async fn today(pool: &SqlitePool) -> sqlx::Result<Vec<Event>> {
     let (start, end) = today_bounds();
+    between(pool, start, end).await
+}
+
+/// Cached events on `date`, all-day first. The cache holds yesterday to
+/// tomorrow only, so other days come back empty.
+pub async fn on(pool: &SqlitePool, date: NaiveDate) -> sqlx::Result<Vec<Event>> {
+    let start = local_midnight(date).timestamp();
+    let end = local_midnight(date + Days::new(1)).timestamp();
+    between(pool, start, end).await
+}
+
+/// Events that overlap `[start, end)`, plus zero-length ones inside it.
+async fn between(pool: &SqlitePool, start: i64, end: i64) -> sqlx::Result<Vec<Event>> {
     sqlx::query_as::<_, (String, String, i64, i64, bool)>(
         "SELECT uid, title, start_at, end_at, all_day FROM events
          WHERE start_at < ? AND (end_at > ? OR (end_at = start_at AND start_at >= ?))
