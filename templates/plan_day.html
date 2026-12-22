@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{%- import "plan_parts.html" as parts -%}
 {% block title %}calenDAr · Plan {{ date }}{% endblock %}
 {% block body_class %}board{% endblock %}
 {% block content %}
 <main class="board-main">
   <div class="bar"><a href="/admin">← Departures</a><span>Plan · day</span></div>
+  {% call parts::tabs("day", "", week, month) %}{% endcall %}
   <nav class="day-nav" aria-label="Day">
     <a class="link" href="{{ prev }}" aria-label="Previous day">‹</a>
     <h1>{{ label }}{% if !relative.is_empty() %}<small>{{ relative }}</small>{% endif %}</h1>

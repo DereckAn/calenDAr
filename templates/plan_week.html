@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{%- import "plan_parts.html" as parts -%}
+{% block title %}calenDAr · {{ label }}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main wide">
+  <div class="bar"><a href="/admin">← Departures</a><span>Plan · week</span></div>
+  {% call parts::tabs("week", day, "", month) %}{% endcall %}
+  <nav class="day-nav" aria-label="Week">
+    <a class="link" href="{{ prev }}" aria-label="Previous week">‹</a>
+    <h1>{{ range }}<small>{{ label }}</small></h1>
+    <a class="link" href="{{ next }}" aria-label="Next week">›</a>
+  </nav>
+  {% if let Some(href) = this_week %}<p class="day-today"><a class="link" href="{{ href }}">Back to this week</a></p>{% endif %}
+
+  <section class="group">
+    <h2>This week, no day yet</h2>
+    {% if unplaced.is_empty() %}
+    <p class="empty-board">Nothing waiting for a day.</p>
+    {% else %}
+    <ul class="rows">
+      {% for r in unplaced %}
+      <li class="row plan-row">
+        <a href="/admin/tasks/{{ r.id }}">
+          <span class="t">{{ r.time }}</span>
+          <span class="name">{{ r.title }}{% if !r.meta.is_empty() %}<small>{{ r.meta }}</small>{% endif %}</span>
+        </a>
+        {% call parts::move_menu(r.id, r.title, options, back) %}{% endcall %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <div class="week-grid">
+    {% for d in days %}
+    <section class="week-day{% if d.is_today %} today{% endif %}" aria-label="{{ d.weekday }} {{ d.num }}">
+      <h2><a href="{{ d.href }}">{{ d.weekday }} <b>{{ d.num }}</b></a>{% if d.is_today %}<small>Today</small>{% endif %}</h2>
+      {% if d.chips.is_empty() %}
+      <p class="week-empty">—</p>
+      {% else %}
+      <ul>
+        {% for c in d.chips %}
+        <li class="chip{% if c.done %} done{% endif %}">
+          <a href="{{ c.href }}"><span class="chip-time">{{ c.time }}</span><span class="chip-title">{{ c.title }}</span></a>
+          {% if !c.done %}{% call parts::move_menu(c.id, c.title, options, back) %}{% endcall %}{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+</main>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{%- import "plan_parts.html" as parts -%}
+{% block title %}calenDAr · {{ label }}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin">← Departures</a><span>Plan · month</span></div>
+  {% call parts::tabs("month", day, week, "") %}{% endcall %}
+  <nav class="day-nav" aria-label="Month">
+    <a class="link" href="{{ prev }}" aria-label="Previous month">‹</a>
+    <h1>{{ label }}</h1>
+    <a class="link" href="{{ next }}" aria-label="Next month">›</a>
+  </nav>
+  {% if let Some(href) = this_month %}<p class="day-today"><a class="link" href="{{ href }}">Back to this month</a></p>{% endif %}
+
+  <section class="group">
+    <h2>This month, no week yet</h2>
+    {% if unplaced.is_empty() %}
+    <p class="empty-board">No goals waiting for a week.</p>
+    {% else %}
+    <ul class="rows">
+      {% for r in unplaced %}
+      <li class="row plan-row">
+        <a href="/admin/tasks/{{ r.id }}">
+          <span class="t">{{ r.time }}</span>
+          <span class="name">{{ r.title }}{% if !r.meta.is_empty() %}<small>{{ r.meta }}</small>{% endif %}</span>
+        </a>
+        {% call parts::move_menu(r.id, r.title, options, back) %}{% endcall %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  {% for w in weeks %}
+  <section class="month-week{% if w.current %} current{% endif %}">
+    <h2><a href="{{ w.href }}">{{ w.label }} <b>{{ w.range }}</b></a>{% if w.current %}<small>This week</small>{% endif %}</h2>
+    {% if w.chips.is_empty() && w.on_days == 0 %}
+    <p class="week-empty">—</p>
+    {% endif %}
+    {% if !w.chips.is_empty() %}
+    <ul>
+      {% for c in w.chips %}
+      <li class="chip{% if c.done %} done{% endif %}">
+        <a href="{{ c.href }}"><span class="chip-title">{{ c.title }}</span>{% if !c.meta.is_empty() %}<span class="chip-time">{{ c.meta }}</span>{% endif %}</a>
+        {% if !c.done %}{% call parts::move_menu(c.id, c.title, options, back) %}{% endcall %}{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if w.on_days > 0 %}<p class="week-more"><a class="link" href="{{ w.href }}">{{ w.on_days }} on days →</a></p>{% endif %}
+  </section>
+  {% endfor %}
+</main>
+{% endblock %}

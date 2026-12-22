@@ -1,7 +1,8 @@
 //! Plan views (#57): the day's timeline on the phone or laptop, with
 //! routine blocks, calendar events and scheduled tasks, plus the day's tasks
-//! that have no time yet. Tap a task to set or change its time. Behind the
-//! PIN guard with the rest of /admin.
+//! that have no time yet. Tap a task to set or change its time. The week and
+//! month views lay out days and weeks, and move tasks between them. Behind
+//! the PIN guard with the rest of /admin.
 
 use askama::Template;
 use axum::{
@@ -19,7 +20,7 @@ use crate::{
     admin::{Status, bad_request, board_status, board_time, meta, now, server_error, today},
     calendar::{self, local_midnight, local_to_utc},
     page, routine,
-    tasks::{self, Task},
+    tasks::{self, Target, Task, week_start},
     tv::DayRange,
 };
 
@@ -29,6 +30,9 @@ pub fn routes() -> Router<AppState> {
         .route("/plan/day", get(day))
         .route("/plan/day/tasks", post(add))
         .route("/plan/tasks/{id}/time", post(set_time))
+        .route("/plan/week", get(week))
+        .route("/plan/month", get(month))
+        .route("/plan/tasks/{id}/move", post(move_task))
 }
 
 /// One hour on the timeline, in rem.
@@ -42,6 +46,18 @@ fn ymd(d: NaiveDate) -> String {
 
 fn day_href(d: NaiveDate) -> String {
     format!("/admin/plan/day?date={}", ymd(d))
+}
+
+fn week_href(d: NaiveDate) -> String {
+    format!("/admin/plan/week?date={}", ymd(week_start(d)))
+}
+
+fn month_href(d: NaiveDate) -> String {
+    format!("/admin/plan/month?date={}", ymd(first_of_month(d)))
+}
+
+fn first_of_month(d: NaiveDate) -> NaiveDate {
+    d.with_day(1).expect("day 1 exists")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,6 +236,8 @@ struct DayPage {
     now_top: Option<String>,
     unscheduled: Vec<ListRow>,
     picked: Option<Picked>,
+    week: String,
+    month: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -377,6 +395,8 @@ async fn day(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
             })
             .collect(),
         picked: picked.map(|t| picked_task(t, date)),
+        week: week_href(date),
+        month: month_href(date),
     })
     .await
 }
@@ -484,6 +504,329 @@ async fn add(State(s): State<AppState>, Form(f): Form<TimeForm>) -> Response {
     .await
     {
         Ok(_) => Redirect::to(&day_href(slot.date)).into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+// ---------- week and month ----------
+
+/// A task in a day or week column.
+struct Chip {
+    id: i64,
+    title: String,
+    /// "07:00" when it has a time on its day.
+    time: String,
+    done: bool,
+    meta: String,
+    href: String,
+}
+
+/// A choice in a task's "Move…" menu: `value` is what `parse_target` reads.
+struct MoveOpt {
+    value: String,
+    label: String,
+}
+
+struct DayCol {
+    /// "MON"
+    weekday: String,
+    /// "07"
+    num: String,
+    is_today: bool,
+    href: String,
+    chips: Vec<Chip>,
+}
+
+#[derive(Template)]
+#[template(path = "plan_week.html")]
+struct WeekPage {
+    /// "WEEK 50"
+    label: String,
+    /// "DEC 7 – 13"
+    range: String,
+    prev: String,
+    next: String,
+    this_week: Option<String>,
+    day: String,
+    month: String,
+    back: String,
+    days: Vec<DayCol>,
+    unplaced: Vec<ListRow>,
+    options: Vec<MoveOpt>,
+}
+
+struct WeekRow {
+    label: String,
+    range: String,
+    href: String,
+    current: bool,
+    chips: Vec<Chip>,
+    /// Open tasks already on one of its days.
+    on_days: usize,
+}
+
+#[derive(Template)]
+#[template(path = "plan_month.html")]
+struct MonthPage {
+    /// "DECEMBER 2026"
+    label: String,
+    prev: String,
+    next: String,
+    this_month: Option<String>,
+    day: String,
+    week: String,
+    back: String,
+    weeks: Vec<WeekRow>,
+    unplaced: Vec<ListRow>,
+    options: Vec<MoveOpt>,
+}
+
+/// "DEC 7 – 13", or "NOV 30 – DEC 6" across months.
+fn range_label(monday: NaiveDate) -> String {
+    let sunday = monday + Days::new(6);
+    let up = |d: NaiveDate, f: &str| d.format(f).to_string().to_uppercase();
+    if monday.month() == sunday.month() {
+        format!("{} – {}", up(monday, "%b %-d"), sunday.day())
+    } else {
+        format!("{} – {}", up(monday, "%b %-d"), up(sunday, "%b %-d"))
+    }
+}
+
+fn week_label(monday: NaiveDate) -> String {
+    format!("WEEK {}", monday.iso_week().week())
+}
+
+/// The Mondays of every week that has a day in `first`'s month.
+pub fn weeks_of_month(first: NaiveDate) -> Vec<NaiveDate> {
+    let last = first_of_month(first + Days::new(31)) - Days::new(1);
+    let mut mondays = vec![week_start(first)];
+    while let Some(&m) = mondays.last().filter(|m| **m + Days::new(7) <= last) {
+        mondays.push(m + Days::new(7));
+    }
+    mondays
+}
+
+/// Reads a "Move…" choice: "day:2026-12-08", "week:2026-12-07" or
+/// "month:2026-12-01" (any date inside the week or month).
+pub fn parse_target(s: &str) -> Result<Target, String> {
+    let (kind, date) = s.trim().split_once(':').ok_or("Pick where to move it")?;
+    let date: NaiveDate = date
+        .parse()
+        .map_err(|_| "Date must be YYYY-MM-DD".to_string())?;
+    match kind {
+        "day" => Ok(Target::Day(date)),
+        "week" => Ok(Target::Week(date)),
+        "month" => Ok(Target::Month(date)),
+        _ => Err("Pick where to move it".into()),
+    }
+}
+
+/// Where to go after a move: only back to a plan page.
+fn safe_back(back: &str) -> &str {
+    if back.starts_with("/admin/plan/") && !back.contains("//") {
+        back
+    } else {
+        "/admin/plan/week"
+    }
+}
+
+fn list_rows(tasks: &[Task], now: i64) -> Vec<ListRow> {
+    let date = today();
+    tasks
+        .iter()
+        .map(|t| ListRow {
+            id: t.id,
+            title: t.title.clone(),
+            time: board_time(t, date),
+            meta: meta(t, date),
+            status: board_status(t, date, now),
+        })
+        .collect()
+}
+
+fn chip(t: &Task, href: String) -> Chip {
+    Chip {
+        id: t.id,
+        title: t.title.clone(),
+        time: t
+            .scheduled_start
+            .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+            .map_or_else(String::new, |l| l.format("%H:%M").to_string()),
+        done: t.status == "done",
+        meta: t.project.clone().unwrap_or_default(),
+        href,
+    }
+}
+
+async fn week(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
+    let Ok(date) = parse_date(&q.date) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let monday = week_start(date);
+    let sunday = monday + Days::new(6);
+    let is_this_week = monday == week_start(today());
+    let data = async {
+        Ok::<_, sqlx::Error>((
+            tasks::on_days(&s.pool, monday, sunday).await?,
+            tasks::unplaced(&s.pool, "week", monday, is_this_week).await?,
+        ))
+    }
+    .await;
+    let (on_days, unplaced) = match data {
+        Ok(d) => d,
+        Err(e) => return server_error(e),
+    };
+
+    let days = (0..7)
+        .map(|i| monday + Days::new(i))
+        .map(|d| DayCol {
+            weekday: d.format("%a").to_string().to_uppercase(),
+            num: d.format("%d").to_string(),
+            is_today: d == today(),
+            href: day_href(d),
+            chips: on_days
+                .iter()
+                .filter(|t| t.horizon_date.as_deref() == Some(ymd(d).as_str()))
+                .map(|t| chip(t, format!("{}&task={}#set", day_href(d), t.id)))
+                .collect(),
+        })
+        .collect();
+    let mut options: Vec<MoveOpt> = (0..7)
+        .map(|i| monday + Days::new(i))
+        .map(|d| MoveOpt {
+            value: format!("day:{}", ymd(d)),
+            label: d.format("%a %d").to_string(),
+        })
+        .collect();
+    options.push(MoveOpt {
+        value: format!("week:{}", ymd(monday)),
+        label: "This week, no day".into(),
+    });
+    options.push(MoveOpt {
+        value: format!("week:{}", ymd(monday + Days::new(7))),
+        label: "Next week".into(),
+    });
+    options.push(MoveOpt {
+        value: format!("month:{}", ymd(monday)),
+        label: "This month, no week".into(),
+    });
+
+    page(WeekPage {
+        label: week_label(monday),
+        range: range_label(monday),
+        prev: week_href(monday - Days::new(7)),
+        next: week_href(monday + Days::new(7)),
+        this_week: (!is_this_week).then(|| week_href(today())),
+        day: day_href(if is_this_week { today() } else { monday }),
+        month: month_href(monday),
+        back: week_href(monday),
+        days,
+        unplaced: list_rows(&unplaced, now()),
+        options,
+    })
+    .await
+}
+
+async fn month(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
+    let Ok(date) = parse_date(&q.date) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let first = first_of_month(date);
+    let mondays = weeks_of_month(first);
+    let (from, to) = (mondays[0], *mondays.last().expect("a month has weeks"));
+    let is_this_month = first == first_of_month(today());
+    let data = async {
+        Ok::<_, sqlx::Error>((
+            tasks::in_weeks(&s.pool, from, to).await?,
+            tasks::on_days(&s.pool, from, to + Days::new(6)).await?,
+            tasks::unplaced(&s.pool, "month", first, is_this_month).await?,
+        ))
+    }
+    .await;
+    let (in_weeks, on_days, unplaced) = match data {
+        Ok(d) => d,
+        Err(e) => return server_error(e),
+    };
+
+    let this_monday = week_start(today());
+    let weeks = mondays
+        .iter()
+        .map(|&m| {
+            let monday = ymd(m);
+            let sunday = ymd(m + Days::new(6));
+            WeekRow {
+                label: week_label(m),
+                range: range_label(m),
+                href: week_href(m),
+                current: m == this_monday,
+                chips: in_weeks
+                    .iter()
+                    .filter(|t| t.horizon_date.as_deref() == Some(monday.as_str()))
+                    .map(|t| chip(t, format!("/admin/tasks/{}", t.id)))
+                    .collect(),
+                on_days: on_days
+                    .iter()
+                    .filter(|t| t.status != "done")
+                    .filter(|t| {
+                        t.horizon_date
+                            .as_deref()
+                            .is_some_and(|d| d >= monday.as_str() && d <= sunday.as_str())
+                    })
+                    .count(),
+            }
+        })
+        .collect();
+    let mut options: Vec<MoveOpt> = mondays
+        .iter()
+        .map(|&m| MoveOpt {
+            value: format!("week:{}", ymd(m)),
+            label: format!("Week {} · {}", m.iso_week().week(), m.format("%b %-d")),
+        })
+        .collect();
+    options.push(MoveOpt {
+        value: format!("month:{}", ymd(first)),
+        label: "This month, no week".into(),
+    });
+    let next_first = first_of_month(first + Days::new(31));
+    options.push(MoveOpt {
+        value: format!("month:{}", ymd(next_first)),
+        label: "Next month".into(),
+    });
+
+    page(MonthPage {
+        label: first.format("%B %Y").to_string().to_uppercase(),
+        prev: month_href(first - Days::new(1)),
+        next: month_href(next_first),
+        this_month: (!is_this_month).then(|| month_href(today())),
+        day: day_href(if is_this_month { today() } else { first }),
+        week: week_href(if is_this_month { today() } else { first }),
+        back: month_href(first),
+        weeks,
+        unplaced: list_rows(&unplaced, now()),
+        options,
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MoveForm {
+    to: String,
+    back: String,
+}
+
+async fn move_task(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<MoveForm>,
+) -> Response {
+    let target = match parse_target(&f.to) {
+        Ok(t) => t,
+        Err(msg) => return bad_request(&msg),
+    };
+    match tasks::move_to(&s.pool, id, target).await {
+        Ok(true) => Redirect::to(safe_back(&f.back)).into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => server_error(e),
     }
 }
@@ -603,6 +946,69 @@ mod tests {
                 "{:?}",
                 (bad.date, bad.time, bad.duration)
             );
+        }
+    }
+
+    #[test]
+    fn weeks_of_a_month() {
+        // December 2026 starts on a Tuesday and ends on a Thursday.
+        let d = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let m: Vec<_> = weeks_of_month(d("2026-12-01"))
+            .into_iter()
+            .map(ymd)
+            .collect();
+        assert_eq!(
+            m,
+            [
+                "2026-11-30",
+                "2026-12-07",
+                "2026-12-14",
+                "2026-12-21",
+                "2026-12-28"
+            ]
+        );
+        // February 2027 starts on a Monday and has exactly 4 weeks.
+        assert_eq!(weeks_of_month(d("2027-02-01")).len(), 4);
+        assert_eq!(range_label(d("2026-12-07")), "DEC 7 – 13");
+        assert_eq!(range_label(d("2026-11-30")), "NOV 30 – DEC 6");
+        assert_eq!(week_label(d("2026-12-07")), "WEEK 50");
+    }
+
+    #[test]
+    fn move_targets_and_back_links() {
+        let d = |s: &str| s.parse::<NaiveDate>().unwrap();
+        assert_eq!(
+            parse_target("day:2026-12-08"),
+            Ok(Target::Day(d("2026-12-08")))
+        );
+        assert_eq!(
+            parse_target("week:2026-12-10"),
+            Ok(Target::Week(d("2026-12-10")))
+        );
+        assert_eq!(
+            parse_target("month:2026-12-01"),
+            Ok(Target::Month(d("2026-12-01")))
+        );
+        for bad in [
+            "",
+            "day",
+            "day:tomorrow",
+            "year:2026-01-01",
+            "day:2026-02-30",
+        ] {
+            assert!(parse_target(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            safe_back("/admin/plan/month?date=2026-12-01"),
+            "/admin/plan/month?date=2026-12-01"
+        );
+        for evil in [
+            "https://evil.example",
+            "//evil.example",
+            "/admin/plan//evil",
+            "/admin/tasks/1",
+        ] {
+            assert_eq!(safe_back(evil), "/admin/plan/week", "{evil:?}");
         }
     }
 }

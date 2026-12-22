@@ -746,3 +746,94 @@ p { color: var(--muted); }
 }
 
 .stale[hidden], .all-day[hidden], .strip-now[hidden], .tv-doing[hidden], .tv-routine[hidden], .tv-review[hidden] { display: none; }
+
+/* ---------- Plan: tabs, week and month (#57) ---------- */
+.plan-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 0.75rem;
+  border: 1px solid var(--b-line);
+}
+.plan-tabs a {
+  padding: 0.55rem 0.2rem;
+  text-align: center;
+  text-decoration: none;
+  font-size: 10px;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--b-muted);
+}
+.plan-tabs a + a { border-left: 1px solid var(--b-line); }
+.plan-tabs a:hover { color: var(--amber); }
+.plan-tabs a[aria-current="page"] { background: var(--b-fg); color: var(--b-bg); }
+
+/* Unplaced rows: [time] [task] [move] */
+.row.plan-row { grid-template-columns: 3.6rem minmax(0, 1fr) auto; }
+
+.move { margin: 0; }
+.board .move select {
+  width: auto;
+  max-width: 8.5rem;
+  padding: 0.35rem 0.5rem;
+  background: var(--b-panel);
+  border: 1px solid var(--b-line);
+  color: var(--b-muted);
+  font-size: 12px;
+  color-scheme: dark;
+}
+.board .move select:hover, .board .move select:focus { border-color: var(--amber); color: var(--b-fg); outline: none; }
+.board .move .ghost { width: auto; height: 2rem; padding: 0 0.6rem; margin-left: 0.3rem; }
+
+/* Week: a list on the phone, 7 columns on a laptop. */
+.board-main.wide { max-width: 44rem; }
+.week-grid { display: grid; gap: 0; margin-top: 1.4rem; border-top: 1px solid var(--b-line); }
+.week-day { padding: 0.6rem 0 0.8rem; border-bottom: 1px solid var(--b-line); }
+.week-day h2, .month-week h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin: 0 0 0.4rem;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--b-muted);
+}
+.week-day h2 a, .month-week h2 a { text-decoration: none; }
+.week-day h2 a:hover, .month-week h2 a:hover { color: var(--amber); }
+.week-day h2 b, .month-week h2 b { color: var(--b-fg); font-weight: 600; }
+.week-day h2 small, .month-week h2 small { color: var(--amber); font-size: 10px; letter-spacing: 0.2em; }
+.week-day.today h2 b { color: var(--amber); }
+.week-day ul, .month-week ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.week-empty { margin: 0; color: var(--b-dim); }
+.week-more { margin: 0.5rem 0 0; font-size: 12px; }
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.35rem 0.35rem 0.6rem;
+  background: var(--b-panel);
+  border-left: 3px solid var(--amber);
+}
+.chip a { flex: 1; min-width: 0; display: flex; gap: 0.5rem; align-items: baseline; text-decoration: none; }
+.chip-time { color: var(--amber); font-size: 12px; white-space: nowrap; }
+.chip-time:empty { display: none; }
+.chip-title { font-size: 14px; overflow-wrap: anywhere; }
+.chip.done { border-left-color: var(--green); }
+.chip.done .chip-title { color: var(--b-dim); text-decoration: line-through; }
+.chip .move select { max-width: 6.5rem; }
+
+.month-week { padding: 0.8rem 0; border-bottom: 1px solid var(--b-line); }
+.month-week.current h2 b { color: var(--amber); }
+
+@media (min-width: 900px) {
+  .board-main.wide { max-width: 82rem; }
+  .week-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.5rem; border-top: none; }
+  .week-day { min-height: 14rem; padding: 0.6rem; border: 1px solid var(--b-line); }
+  .week-day.today { border-color: var(--amber); }
+  .week-day .chip { flex-direction: column; align-items: stretch; gap: 0.35rem; }
+  .week-day .chip .move select { max-width: 100%; width: 100%; }
+  .week-day .chip a { flex-direction: column; gap: 0.1rem; }
+}
