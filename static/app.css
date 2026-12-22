@@ -473,10 +473,22 @@ p { color: var(--muted); }
 .tl-item.event { background: var(--b-panel); border-left: 3px solid var(--b-muted); color: var(--b-muted); }
 .tl-item.task { background: #2a1f05; border-left: 3px solid var(--amber); color: var(--b-fg); }
 .tl-item.task:hover, .tl-item.block:hover { border-color: var(--amber); }
+/* A suggestion not accepted yet (#58). */
+.tl-item.task.draft { background: var(--b-bg); border: 1px dashed var(--amber); }
 .tl-item.task.done { background: var(--b-panel); border-left-color: var(--green); }
 .tl-item.task.done .tl-name { color: var(--b-dim); text-decoration: line-through; }
 .tl-now { position: absolute; left: 2.2rem; right: 0; height: 2px; background: var(--red); pointer-events: none; }
 .tl-now::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+
+/* "Plan my day" (#58): Claude's suggestions, one card each. */
+.suggest { margin-top: 1rem; }
+.suggest .ghost { height: 3rem; }
+.suggest .ghost:disabled { opacity: 0.6; }
+.suggest-note { margin: 0.75rem 0 0; padding: 0.6rem 0.8rem; border: 1px solid var(--red); color: var(--b-fg); overflow-wrap: anywhere; }
+.edit.draft { margin-top: 0.75rem; padding: 0.9rem; border: 1px dashed var(--amber); scroll-margin-top: 1rem; }
+.edit.draft h3 { margin: 0; font-family: var(--grotesk); font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
+.edit.draft h3 small { display: block; margin-top: 0.15rem; font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--b-muted); }
+.edit.draft p { margin: 0; font-size: 13px; }
 
 .row .plus { justify-self: center; color: var(--b-dim); }
 .plan-add { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--b-line); }

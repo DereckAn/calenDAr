@@ -1,8 +1,9 @@
 //! Plan views (#57): the day's timeline on the phone or laptop, with
 //! routine blocks, calendar events and scheduled tasks, plus the day's tasks
 //! that have no time yet. Tap a task to set or change its time. The week and
-//! month views lay out days and weeks, and move tasks between them. Behind
-//! the PIN guard with the rest of /admin.
+//! month views lay out days and weeks, and move tasks between them. "Plan my
+//! day" (#58) shows Claude's suggested times as drafts to accept, edit or
+//! reject. Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
 use axum::{
@@ -19,7 +20,9 @@ use crate::{
     AppState,
     admin::{Status, bad_request, board_status, board_time, meta, now, server_error, today},
     calendar::{self, local_midnight, local_to_utc},
-    page, routine,
+    page,
+    planner::{self, PlanError},
+    routine,
     tasks::{self, Target, Task, week_start},
     tv::DayRange,
 };
@@ -29,7 +32,9 @@ pub fn routes() -> Router<AppState> {
         .route("/plan", get(|| async { Redirect::to("/admin/plan/day") }))
         .route("/plan/day", get(day))
         .route("/plan/day/tasks", post(add))
+        .route("/plan/day/suggest", post(suggest))
         .route("/plan/tasks/{id}/time", post(set_time))
+        .route("/plan/tasks/{id}/reject", post(reject))
         .route("/plan/week", get(week))
         .route("/plan/month", get(month))
         .route("/plan/tasks/{id}/move", post(move_task))
@@ -65,6 +70,8 @@ pub enum Kind {
     Block,
     Event,
     Task,
+    /// A time Claude suggested, not accepted yet.
+    Draft,
 }
 
 /// Something with a time on the day, in minutes from the day's midnight.
@@ -208,6 +215,16 @@ struct ListRow {
     status: Status,
 }
 
+/// A suggested time to accept (as is or edited) or reject.
+struct DraftCard {
+    id: i64,
+    title: String,
+    time: String,
+    duration: i64,
+    reason: String,
+    meta: String,
+}
+
 /// The task picked to set its time.
 struct Picked {
     id: i64,
@@ -236,6 +253,11 @@ struct DayPage {
     now_top: Option<String>,
     unscheduled: Vec<ListRow>,
     picked: Option<Picked>,
+    drafts: Vec<DraftCard>,
+    /// "Plan my day" is offered: the day isn't over.
+    can_plan: bool,
+    /// Why "Plan my day" gave no suggestions.
+    note: Option<String>,
     week: String,
     month: String,
 }
@@ -264,7 +286,15 @@ async fn day(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
     let Ok(date) = parse_date(&q.date) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let picked_id: Option<i64> = q.task.trim().parse().ok();
+    day_view(&s, date, q.task.trim().parse().ok(), None).await
+}
+
+async fn day_view(
+    s: &AppState,
+    date: NaiveDate,
+    picked_id: Option<i64>,
+    note: Option<String>,
+) -> Response {
     let now = now();
     let is_today = date == today();
     let data = async {
@@ -277,10 +307,11 @@ async fn day(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
                 Some(id) => tasks::get(&s.pool, id).await?,
                 None => None,
             },
+            planner::drafts(&s.pool, date, today()).await?,
         ))
     }
     .await;
-    let (blocks, events, scheduled, unscheduled, picked) = match data {
+    let (blocks, events, scheduled, unscheduled, picked, drafts) = match data {
         Ok(d) => d,
         Err(e) => return server_error(e),
     };
@@ -329,6 +360,10 @@ async fn day(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
             it.done = t.status == "done";
             Some(it)
         }))
+        .chain(drafts.iter().map(|(d, t)| {
+            let start = minutes(date, d.start_at);
+            Item::new(Kind::Draft, t.id, &t.title, start, start + d.duration_min)
+        }))
         .collect();
     lay_out(&mut block_items);
     lay_out(&mut items);
@@ -351,6 +386,7 @@ async fn day(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
         href: match it.kind {
             Kind::Block => format!("/admin/routine/{}", it.id),
             Kind::Task => format!("{here}&task={}#set", it.id),
+            Kind::Draft => format!("#draft-{}", it.id),
             Kind::Event => String::new(),
         },
         item: it,
@@ -395,6 +431,22 @@ async fn day(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
             })
             .collect(),
         picked: picked.map(|t| picked_task(t, date)),
+        drafts: drafts
+            .into_iter()
+            .map(|(d, t)| DraftCard {
+                id: t.id,
+                time: Local
+                    .timestamp_opt(d.start_at, 0)
+                    .single()
+                    .map_or_else(String::new, |l| l.format("%H:%M").to_string()),
+                duration: d.duration_min,
+                reason: d.reason,
+                meta: meta(&t, date),
+                title: t.title,
+            })
+            .collect(),
+        can_plan: date >= today(),
+        note,
         week: week_href(date),
         month: month_href(date),
     })
@@ -478,8 +530,57 @@ async fn set_time(
         Err(msg) => return bad_request(&msg),
     };
     match tasks::set_time(&s.pool, id, slot.date, slot.start, slot.duration_min).await {
-        Ok(true) => Redirect::to(&day_href(slot.date)).into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return server_error(e),
+    }
+    // Accepting a suggestion comes through here too; either way it's settled.
+    match planner::drop_draft(&s.pool, id).await {
+        Ok(()) => Redirect::to(&day_href(slot.date)).into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+// ---------- plan my day (#58) ----------
+
+/// Asks Claude for the day's times; they show as drafts on the day view.
+async fn suggest(State(s): State<AppState>, Form(f): Form<DayQuery>) -> Response {
+    let date = match parse_date(&f.date) {
+        Ok(d) if d >= today() => d,
+        Ok(_) => return bad_request("That day is over"),
+        Err(msg) => return bad_request(&msg),
+    };
+    let planned = planner::plan_day(&s.pool, s.ai.as_deref(), s.day, date, today(), now()).await;
+    let (status, note) = match planned {
+        Ok(()) => return Redirect::to(&format!("{}#drafts", day_href(date))).into_response(),
+        Err(PlanError::Db(e)) => return server_error(e),
+        Err(PlanError::Nothing(why)) => (StatusCode::OK, why.to_string()),
+        Err(PlanError::NoKey) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Set ANTHROPIC_API_KEY to plan with Claude.".to_string(),
+        ),
+        Err(PlanError::Claude(e)) => {
+            eprintln!("planner: {e}");
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Claude couldn't plan the day: {e}."),
+            )
+        }
+    };
+    (status, day_view(&s, date, None, Some(note)).await).into_response()
+}
+
+async fn reject(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<DayQuery>,
+) -> Response {
+    let date = match parse_date(&f.date) {
+        Ok(d) => d,
+        Err(msg) => return bad_request(&msg),
+    };
+    match planner::drop_draft(&s.pool, id).await {
+        Ok(()) => Redirect::to(&day_href(date)).into_response(),
         Err(e) => server_error(e),
     }
 }
