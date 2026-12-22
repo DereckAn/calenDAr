@@ -3,7 +3,7 @@
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
-use crate::calendar::local_midnight;
+use crate::calendar::{local_midnight, local_to_utc};
 
 /// Horizon values with their labels, in picker order (Today is the default).
 pub const HORIZONS: [(&str, &str); 4] = [
@@ -450,6 +450,103 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
     Ok(gone == 1)
 }
 
+// ---------- week and month plans (#57) ----------
+
+/// Where a task can be moved in the plan views.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target {
+    /// A day: it shows on that day (horizon today).
+    Day(NaiveDate),
+    /// A week, by any date in it, without a day yet.
+    Week(NaiveDate),
+    /// A month, by any date in it, without a week yet.
+    Month(NaiveDate),
+}
+
+/// Tasks planned for a day from `from` to `to` (both included), done or not,
+/// by day, then time.
+pub async fn on_days(pool: &SqlitePool, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<Task>> {
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.horizon = 'today' AND t.horizon_date BETWEEN ?1 AND ?2
+         ORDER BY t.horizon_date, t.scheduled_start IS NULL, t.scheduled_start, t.id"
+    )))
+    .bind(ymd(from))
+    .bind(ymd(to))
+    .fetch_all(pool)
+    .await
+}
+
+/// Tasks planned for a week (no day yet) whose Monday is from `from` to `to`,
+/// done or not.
+pub async fn in_weeks(
+    pool: &SqlitePool,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> sqlx::Result<Vec<Task>> {
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.horizon = 'week' AND t.horizon_date BETWEEN ?1 AND ?2
+         ORDER BY t.horizon_date, t.status = 'done', t.due_date IS NULL, t.due_date, t.id"
+    )))
+    .bind(ymd(from))
+    .bind(ymd(to))
+    .fetch_all(pool)
+    .await
+}
+
+/// Open tasks of a week or month (`first` = its Monday or 1st) that have no
+/// day or week yet. With `carry`, also the open ones left from earlier weeks
+/// or months.
+pub async fn unplaced(
+    pool: &SqlitePool,
+    horizon: &str,
+    first: NaiveDate,
+    carry: bool,
+) -> sqlx::Result<Vec<Task>> {
+    let op = if carry { "<=" } else { "=" };
+    sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
+        "{SELECT}
+         WHERE t.status != 'done' AND t.horizon = ?1 AND t.horizon_date {op} ?2
+         ORDER BY t.due_date IS NULL, t.due_date, t.horizon_date, t.id"
+    )))
+    .bind(horizon)
+    .bind(ymd(first))
+    .fetch_all(pool)
+    .await
+}
+
+/// Moves a task. To another day it keeps its time of day; to a week or a
+/// month it loses its time (it's no longer on a day). False when missing.
+pub async fn move_to(pool: &SqlitePool, id: i64, target: Target) -> sqlx::Result<bool> {
+    let Some(current): Option<Option<i64>> =
+        sqlx::query_scalar("SELECT scheduled_start FROM tasks WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+    else {
+        return Ok(false);
+    };
+    let (horizon, date, start) = match target {
+        Target::Day(day) => {
+            let start = current
+                .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+                .map(|t| local_to_utc(day.and_time(t.time())).timestamp());
+            ("today", day, start)
+        }
+        Target::Week(d) => ("week", week_start(d), None),
+        Target::Month(d) => ("month", d.with_day(1).expect("day 1 exists"), None),
+    };
+    sqlx::query("UPDATE tasks SET horizon = ?, horizon_date = ?, scheduled_start = ? WHERE id = ?")
+        .bind(horizon)
+        .bind(ymd(date))
+        .bind(start)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,6 +966,108 @@ mod tests {
                 t.duration_min
             ),
             ("today", Some("2026-03-11"), Some(20))
+        );
+    }
+
+    #[tokio::test]
+    async fn week_and_month_plans() {
+        let pool = pool().await;
+        let mon = date("2026-03-09");
+        let ins = |title: &str, horizon: &str, hdate: &str, sched: Option<i64>, status: &str| {
+            let (title, horizon, hdate, status) = (
+                title.to_string(),
+                horizon.to_string(),
+                hdate.to_string(),
+                status.to_string(),
+            );
+            let pool = pool.clone();
+            async move {
+                let done_at = (status == "done").then_some(1_i64);
+                sqlx::query("INSERT INTO tasks (title, horizon, horizon_date, scheduled_start, status, done_at, created_at) VALUES (?,?,?,?,?,?,0)")
+                    .bind(title).bind(horizon).bind(hdate).bind(sched).bind(status).bind(done_at)
+                    .execute(&pool).await.unwrap();
+            }
+        };
+        ins(
+            "Gym",
+            "today",
+            "2026-03-10",
+            Some(at("2026-03-10", 7, 0)),
+            "todo",
+        )
+        .await;
+        ins("Laundry", "today", "2026-03-12", None, "done").await;
+        ins("Next Monday", "today", "2026-03-16", None, "todo").await;
+        ins("README", "week", "2026-03-09", None, "todo").await;
+        ins("Old week", "week", "2026-03-02", None, "todo").await;
+        ins("Trip", "month", "2026-03-01", None, "todo").await;
+
+        let days: Vec<_> = on_days(&pool, mon, date("2026-03-15"))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        assert_eq!(
+            days,
+            ["Gym", "Laundry"],
+            "this week's days only, done included"
+        );
+        let week = |carry| unplaced(&pool, "week", mon, carry);
+        assert_eq!(week(false).await.unwrap().len(), 1);
+        assert_eq!(
+            week(true).await.unwrap().len(),
+            2,
+            "carry brings last week's leftover"
+        );
+        assert_eq!(
+            in_weeks(&pool, date("2026-03-02"), mon)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Gym (07:00 Tuesday) moved to Thursday keeps 07:00.
+        assert!(
+            move_to(&pool, 1, Target::Day(date("2026-03-12")))
+                .await
+                .unwrap()
+        );
+        let t = get(&pool, 1).await.unwrap().unwrap();
+        assert_eq!(
+            (t.horizon_date.as_deref(), t.scheduled_start),
+            (Some("2026-03-12"), Some(at("2026-03-12", 7, 0)))
+        );
+        // To a week: snaps to Monday and loses the time.
+        move_to(&pool, 1, Target::Week(date("2026-03-19")))
+            .await
+            .unwrap();
+        let t = get(&pool, 1).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                t.horizon.as_str(),
+                t.horizon_date.as_deref(),
+                t.scheduled_start
+            ),
+            ("week", Some("2026-03-16"), None)
+        );
+        // To a month: snaps to the 1st.
+        move_to(&pool, 6, Target::Month(date("2026-04-20")))
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&pool, 6)
+                .await
+                .unwrap()
+                .unwrap()
+                .horizon_date
+                .as_deref(),
+            Some("2026-04-01")
+        );
+        assert!(
+            !move_to(&pool, 99, Target::Day(mon)).await.unwrap(),
+            "missing task"
         );
     }
 }

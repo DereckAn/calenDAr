@@ -1,0 +1,21 @@
+{#- Shared bits of the plan pages (#57). -#}
+
+{% macro tabs(on, day, week, month) %}
+<nav class="plan-tabs" aria-label="Plan views">
+  <a href="{{ day }}"{% if on == "day" %} aria-current="page"{% endif %}>Day</a>
+  <a href="{{ week }}"{% if on == "week" %} aria-current="page"{% endif %}>Week</a>
+  <a href="{{ month }}"{% if on == "month" %} aria-current="page"{% endif %}>Month</a>
+</nav>
+{% endmacro %}
+
+{#- "Move…" menu: submits on change; the button shows only without JavaScript. -#}
+{% macro move_menu(id, title, options, back) %}
+<form class="move" method="post" action="/admin/plan/tasks/{{ id }}/move">
+  <input type="hidden" name="back" value="{{ back }}">
+  <select name="to" aria-label="Move {{ title }}" onchange="this.form.submit()">
+    <option value="" selected disabled>Move…</option>
+    {% for o in options %}<option value="{{ o.value }}">{{ o.label }}</option>{% endfor %}
+  </select>
+  <noscript><button type="submit" class="ghost">Move</button></noscript>
+</form>
+{% endmacro %}

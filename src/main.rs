@@ -932,6 +932,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn week_and_month_plans() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        send(
+            &s,
+            authed(
+                post_form("/admin/tasks", "title=Write+README&horizon=week"),
+                &c,
+            ),
+        )
+        .await;
+        send(
+            &s,
+            authed(
+                post_form("/admin/tasks", "title=Plan+trip&horizon=month"),
+                &c,
+            ),
+        )
+        .await;
+
+        let (status, _, week) = send(&s, authed(get("/admin/plan/week"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(week.contains("This week, no day yet") && week.contains("Write README"));
+        assert!(
+            week.contains(r#"action="/admin/plan/tasks/1/move""#),
+            "move menu on the unplaced task"
+        );
+
+        // Move it onto today: it leaves the unplaced list and shows on its day.
+        let today = chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        let form = format!("to=day:{today}&back=/admin/plan/week");
+        let (status, headers, _) =
+            send(&s, authed(post_form("/admin/plan/tasks/1/move", &form), &c)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], "/admin/plan/week");
+        let t = tasks::get(&s.pool, 1).await.unwrap().unwrap();
+        assert_eq!(
+            (t.horizon.as_str(), t.horizon_date.as_deref()),
+            ("today", Some(today.as_str()))
+        );
+        let (_, _, week) = send(&s, authed(get("/admin/plan/week"), &c)).await;
+        assert!(week.contains("Nothing waiting for a day."));
+
+        let (status, _, month) = send(&s, authed(get("/admin/plan/month"), &c)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(month.contains("This month, no week yet") && month.contains("Plan trip"));
+        assert!(
+            month.contains("1 on days"),
+            "README now counts in this week's row"
+        );
+
+        // Bad input and foreign redirects.
+        assert_eq!(
+            send(
+                &s,
+                authed(
+                    post_form("/admin/plan/tasks/2/move", "to=year:2026-01-01"),
+                    &c
+                )
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (_, headers, _) = send(
+            &s,
+            authed(
+                post_form(
+                    "/admin/plan/tasks/2/move",
+                    &format!("to=week:{today}&back=https://evil.example"),
+                ),
+                &c,
+            ),
+        )
+        .await;
+        assert_eq!(
+            headers["location"], "/admin/plan/week",
+            "back only to plan pages"
+        );
+        assert_eq!(
+            send(
+                &s,
+                authed(post_form("/admin/plan/tasks/99/move", &form), &c)
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&s, authed(get("/admin/plan/week?date=soon"), &c))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&s, post_form("/admin/plan/tasks/2/move", &form))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
     async fn manifest_and_icon_are_public() {
         let s = state(true).await;
         let (status, headers, body) = send(&s, get("/manifest.webmanifest")).await;
