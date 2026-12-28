@@ -43,6 +43,6 @@
   <form method="post" action="/admin/history/{{ date }}/review" class="run">
     <button type="submit" class="go">{% if review.is_some() %}Regenerate{% else %}Review this day{% endif %}</button>
   </form>
-  <p class="hint">{% if ai %}Rebuilds the stats from what's logged now and asks Claude again. Takes up to a minute.{% else %}Rebuilds the stats. Set ANTHROPIC_API_KEY for a written review.{% endif %}</p>
+  <p class="hint">{% if ai %}Rebuilds the stats from what's logged now and asks the AI again. Takes up to a minute.{% else %}Rebuilds the stats. Set AI_API_KEY or ANTHROPIC_API_KEY for a written review.{% endif %}</p>
 </main>
 {% endblock %}

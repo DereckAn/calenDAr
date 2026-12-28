@@ -80,7 +80,7 @@ async fn day_page(State(s): State<AppState>, Path(date): Path<String>) -> Respon
     }
 }
 
-/// Builds the day's stats again and asks Claude again; replaces the stored review.
+/// Builds the day's stats again and asks the AI again; replaces the stored review.
 async fn write(State(s): State<AppState>, Path(date): Path<String>) -> Response {
     let Some(d) = day(&date) else {
         return StatusCode::NOT_FOUND.into_response();
