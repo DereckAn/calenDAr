@@ -9,6 +9,8 @@ mod review;
 mod review_admin;
 mod routine;
 mod routine_admin;
+mod study;
+mod study_admin;
 mod tasks;
 mod tv;
 
@@ -785,6 +787,117 @@ mod tests {
                 .0,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn study_cards_from_the_phone() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let read = async |path: &str| send(&s, authed(get(path), &c)).await;
+        let write = async |path: &str, form: &str| {
+            let (status, headers, _) = send(&s, authed(post_form(path, form), &c)).await;
+            let to = headers
+                .get("location")
+                .map(|l| l.to_str().unwrap().to_string());
+            (status, to.unwrap_or_default())
+        };
+
+        // Behind the PIN like the rest of /admin.
+        assert_eq!(
+            send(&s, post_form("/admin/study", "name=Rust")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // A new topic opens its own page, where cards are added.
+        assert!(read("/admin/study").await.2.contains("No topics yet"));
+        assert_eq!(
+            write("/admin/study", "name=+Rust+").await.1,
+            "/admin/study/1"
+        );
+        let card = "question=What+is+%3CT%3E%3F&answer=A+type%0D%0Aparameter&source=Book+10.1";
+        assert_eq!(
+            write("/admin/study/1/cards", card).await.1,
+            "/admin/study/1"
+        );
+        let page = read("/admin/study/1").await.2;
+        assert!(
+            page.contains("1 card<") && page.contains("A type\nparameter"),
+            "{page}"
+        );
+        assert!(!page.contains("<T>"), "card text is escaped");
+        let due: bool = sqlx::query_scalar(
+            "SELECT state = 0 AND last_review IS NULL AND due <= unixepoch() FROM cards",
+        )
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+        assert!(due, "a new card is due at once");
+
+        // Edit the card and the topic; editing keeps the card's schedule.
+        sqlx::query("UPDATE cards SET state = 2, last_review = 5, due = 99")
+            .execute(&s.pool)
+            .await
+            .unwrap();
+        assert!(
+            read("/admin/cards/1")
+                .await
+                .2
+                .contains(r#"value="Book 10.1""#)
+        );
+        let (_, to) = write("/admin/cards/1", "question=Q2&answer=A2").await;
+        assert_eq!(to, "/admin/study/1");
+        let row: (String, String, i64, i64) =
+            sqlx::query_as("SELECT question, source, state, due FROM cards")
+                .fetch_one(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("Q2".into(), "".into(), 2, 99));
+        write("/admin/study/1", "name=Rust+book&color=%2300AAFF").await;
+        let page = read("/admin/study").await.2;
+        assert!(page.contains("Rust book") && page.contains("#00aaff") && page.contains("Paused"));
+
+        // Bad input is refused; missing topics and cards are 404.
+        let long = format!("question={}&answer=a", "x".repeat(501));
+        for (path, form) in [
+            ("/admin/study", "name=+"),
+            ("/admin/study/1", "name=Rust&color=blue"),
+            ("/admin/study/1/cards", "question=Q&answer=+"),
+            ("/admin/study/1/cards", &long),
+            ("/admin/cards/1", "question=&answer=a"),
+        ] {
+            assert_eq!(write(path, form).await.0, StatusCode::BAD_REQUEST, "{path}");
+        }
+        for path in ["/admin/study/9", "/admin/cards/9"] {
+            assert_eq!(read(path).await.0, StatusCode::NOT_FOUND);
+        }
+        for (path, form) in [
+            ("/admin/study/9", "name=x&color=%23000000"),
+            ("/admin/study/9/cards", "question=q&answer=a"),
+            ("/admin/study/9/delete", ""),
+            ("/admin/cards/9", "question=q&answer=a"),
+            ("/admin/cards/9/delete", ""),
+        ] {
+            assert_eq!(write(path, form).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+
+        // Deleting a card goes back to its topic; deleting a topic takes its
+        // cards and their reviews along.
+        write("/admin/study/1/cards", "question=Q3&answer=A3").await;
+        assert_eq!(write("/admin/cards/1/delete", "").await.1, "/admin/study/1");
+        sqlx::query(
+            "INSERT INTO review_log (card_id, rating, reviewed_at) SELECT id, 3, 0 FROM cards",
+        )
+        .execute(&s.pool)
+        .await
+        .unwrap();
+        assert_eq!(write("/admin/study/1/delete", "").await.1, "/admin/study");
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM cards) + (SELECT count(*) FROM review_log)",
+        )
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]

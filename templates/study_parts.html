@@ -1,0 +1,7 @@
+{% macro card_fields(question, answer, source) %}
+    <label>Question <textarea name="question" rows="2" required maxlength="500">{{ question }}</textarea></label>
+    <label>Answer <textarea name="answer" rows="4" required maxlength="2000">{{ answer }}</textarea></label>
+    <label>Source <small>optional: book, page, link</small>
+      <input name="source" value="{{ source }}" maxlength="200" autocomplete="off">
+    </label>
+{% endmacro %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{%- import "study_parts.html" as parts -%}
+{% block title %}calenDAr · {{ topic.name }}{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin/study">← Study</a><span>{{ topic.cards }} card{% if topic.cards != 1 %}s{% endif %}</span></div>
+  <h1 class="edit-title block-title"><i style="background: {{ topic.color }}" aria-hidden="true"></i>{{ topic.name }}</h1>
+  {% if !topic.active %}<p class="block-meta">Paused</p>{% endif %}
+
+  <form class="edit" method="post" action="/admin/study/{{ topic.id }}/cards">
+    {% call parts::card_fields("", "", "") %}{% endcall %}
+    <button type="submit" class="go">Add card</button>
+  </form>
+
+  {% if !cards.is_empty() %}
+  <section class="group study-cards">
+    <h2>Cards</h2>
+    <ul class="rows">
+      {% for c in cards %}
+      <li class="row">
+        <a href="/admin/cards/{{ c.id }}"><span class="name">{{ c.question }}<small>{{ c.answer }}</small></span></a>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="plan-add">
+    <h2>Topic</h2>
+    <form class="edit" method="post" action="/admin/study/{{ topic.id }}">
+      <div class="pair">
+        <label>Name <input name="name" value="{{ topic.name }}" required maxlength="80" autocomplete="off"></label>
+        <label>Color <input type="color" name="color" value="{{ topic.color }}"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="active"{% if topic.active %} checked{% endif %}> Active <small>untick to pause it without deleting</small></label>
+      <button type="submit" class="ghost">Save topic</button>
+    </form>
+    <div class="edit-actions">
+      <form method="post" action="/admin/study/{{ topic.id }}/delete" onsubmit="return confirm('Delete this topic and all its cards?')">
+        <button type="submit" class="ghost danger">Delete topic</button>
+      </form>
+    </div>
+  </section>
+</main>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{%- import "study_parts.html" as parts -%}
+{% block title %}calenDAr · Card{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin/study/{{ card.topic_id }}">← Topic</a><span>Card {{ card.id }}</span></div>
+  <h1 class="edit-title">Edit card</h1>
+
+  <form class="edit" method="post" action="/admin/cards/{{ card.id }}">
+    {% call parts::card_fields(card.question, card.answer, card.source) %}{% endcall %}
+    <button type="submit" class="go">Save</button>
+  </form>
+
+  <div class="edit-actions">
+    <form method="post" action="/admin/cards/{{ card.id }}/delete" onsubmit="return confirm('Delete this card?')">
+      <button type="submit" class="ghost danger">Delete</button>
+    </form>
+  </div>
+</main>
+{% endblock %}
