@@ -1,6 +1,7 @@
 mod admin;
 mod ai;
 mod auth;
+mod backup;
 mod calendar;
 mod plan_admin;
 mod planner;
@@ -67,6 +68,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &env_or("SESSION_SECRET", ""),
         )?)),
     };
+
+    let backups = backup::Backups::new(&pool, &env_or("BACKUP_DIR", ""));
+    println!("nightly backups: {}", backups.dir().display());
+    backup::spawn(pool.clone(), backups);
 
     let ics_urls: Vec<String> = env_or("CALENDAR_ICS_URLS", "")
         .split(',')
