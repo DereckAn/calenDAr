@@ -169,6 +169,15 @@ pub struct BlockForm {
 
 const MAX_NAME: usize = 80;
 
+/// A color as `<input type="color">` sends it, lowercased.
+pub fn hex_color(raw: &str) -> Result<String, String> {
+    let color = raw.trim().to_ascii_lowercase();
+    match color.strip_prefix('#') {
+        Some(h) if h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()) => Ok(color),
+        _ => Err("Color must look like #ffb000".into()),
+    }
+}
+
 /// Validates the form at the trust boundary. `projects` are the ids a block
 /// may link to.
 pub fn parse(f: &BlockForm, projects: &[(i64, String)]) -> Result<Edit, String> {
@@ -176,13 +185,7 @@ pub fn parse(f: &BlockForm, projects: &[(i64, String)]) -> Result<Edit, String> 
     if name.is_empty() || name.chars().count() > MAX_NAME {
         return Err("A block needs a name of up to 80 characters".into());
     }
-    let color = f.color.trim().to_ascii_lowercase();
-    let hex = color.len() == 7
-        && color.starts_with('#')
-        && color[1..].chars().all(|c| c.is_ascii_hexdigit());
-    if !hex {
-        return Err("Color must look like #ffb000".into());
-    }
+    let color = hex_color(&f.color)?;
     let ticks = [&f.mon, &f.tue, &f.wed, &f.thu, &f.fri, &f.sat, &f.sun];
     let weekdays: Vec<&str> = DAYS
         .iter()

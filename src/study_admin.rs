@@ -1,0 +1,210 @@
+//! Phone pages for study topics and cards (#26): add, edit and delete.
+//! Behind the PIN guard with the rest of /admin.
+
+use askama::Template;
+use axum::{
+    Form, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+
+use crate::{
+    AppState,
+    admin::{bad_request, now, server_error},
+    page,
+    routine_admin::hex_color,
+    study::{self, Card, CardEdit, Topic, TopicEdit},
+};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/study", get(list).post(create_topic))
+        .route("/study/{id}", get(topic_page).post(save_topic))
+        .route("/study/{id}/delete", post(delete_topic))
+        .route("/study/{id}/cards", post(create_card))
+        .route("/cards/{id}", get(card_page).post(save_card))
+        .route("/cards/{id}/delete", post(delete_card))
+}
+
+fn to_topic(id: i64) -> Response {
+    Redirect::to(&format!("/admin/study/{id}")).into_response()
+}
+
+fn not_found() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+// ---------- topics ----------
+
+#[derive(Template)]
+#[template(path = "study.html")]
+struct ListPage {
+    topics: Vec<Topic>,
+}
+
+async fn list(State(s): State<AppState>) -> Response {
+    match study::topics(&s.pool).await {
+        Ok(topics) => page(ListPage { topics }).await,
+        Err(e) => server_error(e),
+    }
+}
+
+/// A ticked checkbox arrives as "on", an unticked one not at all.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TopicForm {
+    name: String,
+    color: String,
+    active: Option<String>,
+}
+
+fn topic_name(raw: &str) -> Result<String, String> {
+    text(raw, 80)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| "A topic needs a name of up to 80 characters".into())
+}
+
+/// Only the name: the color can wait, and the topic's page is where cards
+/// are added next.
+async fn create_topic(State(s): State<AppState>, Form(f): Form<TopicForm>) -> Response {
+    let name = match topic_name(&f.name) {
+        Ok(n) => n,
+        Err(msg) => return bad_request(&msg),
+    };
+    match study::create_topic(&s.pool, &name, now()).await {
+        Ok(id) => to_topic(id),
+        Err(e) => server_error(e),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "study_topic.html")]
+struct TopicPage {
+    topic: Topic,
+    cards: Vec<Card>,
+}
+
+async fn topic_page(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    match (
+        study::topic(&s.pool, id).await,
+        study::cards(&s.pool, id).await,
+    ) {
+        (Ok(Some(topic)), Ok(cards)) => page(TopicPage { topic, cards }).await,
+        (Ok(None), _) => not_found(),
+        (Err(e), _) | (_, Err(e)) => server_error(e),
+    }
+}
+
+async fn save_topic(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<TopicForm>,
+) -> Response {
+    let edit = match (topic_name(&f.name), hex_color(&f.color)) {
+        (Ok(name), Ok(color)) => TopicEdit {
+            name,
+            color,
+            active: f.active.is_some(),
+        },
+        (Err(msg), _) | (_, Err(msg)) => return bad_request(&msg),
+    };
+    match study::update_topic(&s.pool, id, &edit).await {
+        Ok(true) => to_topic(id),
+        Ok(false) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+async fn delete_topic(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    match study::delete_topic(&s.pool, id).await {
+        Ok(true) => Redirect::to("/admin/study").into_response(),
+        Ok(false) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+// ---------- cards ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CardForm {
+    question: String,
+    answer: String,
+    source: String,
+}
+
+/// Trimmed text of up to `max` characters, None when longer. Browsers send
+/// line breaks as CRLF but count them as one towards maxlength.
+fn text(raw: &str, max: usize) -> Option<String> {
+    let t = raw.replace("\r\n", "\n").trim().to_string();
+    (t.chars().count() <= max).then_some(t)
+}
+
+/// Validates the form at the trust boundary.
+fn parse_card(f: &CardForm) -> Result<CardEdit, String> {
+    let required = |raw, max| text(raw, max).filter(|t| !t.is_empty());
+    Ok(CardEdit {
+        question: required(&f.question, 500)
+            .ok_or("A card needs a question of up to 500 characters")?,
+        answer: required(&f.answer, 2000)
+            .ok_or("A card needs an answer of up to 2000 characters")?,
+        source: text(&f.source, 200).ok_or("The source can be up to 200 characters")?,
+    })
+}
+
+async fn create_card(
+    State(s): State<AppState>,
+    Path(topic): Path<i64>,
+    Form(f): Form<CardForm>,
+) -> Response {
+    let edit = match parse_card(&f) {
+        Ok(e) => e,
+        Err(msg) => return bad_request(&msg),
+    };
+    match study::create_card(&s.pool, topic, &edit, now()).await {
+        Ok(true) => to_topic(topic),
+        Ok(false) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "study_card.html")]
+struct CardPage {
+    card: Card,
+}
+
+async fn card_page(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    match study::card(&s.pool, id).await {
+        Ok(Some(card)) => page(CardPage { card }).await,
+        Ok(None) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+async fn save_card(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<CardForm>,
+) -> Response {
+    let edit = match parse_card(&f) {
+        Ok(e) => e,
+        Err(msg) => return bad_request(&msg),
+    };
+    match study::update_card(&s.pool, id, &edit).await {
+        Ok(Some(topic)) => to_topic(topic),
+        Ok(None) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+async fn delete_card(State(s): State<AppState>, Path(id): Path<i64>) -> Response {
+    match study::delete_card(&s.pool, id).await {
+        Ok(Some(topic)) => to_topic(topic),
+        Ok(None) => not_found(),
+        Err(e) => server_error(e),
+    }
+}

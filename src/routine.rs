@@ -154,7 +154,7 @@ pub async fn projects(pool: &SqlitePool) -> sqlx::Result<Vec<(i64, String)>> {
 }
 
 /// The example routine from #37, on weekdays. Times are a starting point
-/// to change. "Rust" gets its study topic once topics exist (#26).
+/// to change.
 pub const EXAMPLE: [(&str, &str, i64); 6] = [
     ("Reading", "06:30", 60),
     ("Gym", "07:30", 90),
