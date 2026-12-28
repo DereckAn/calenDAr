@@ -43,8 +43,8 @@ struct AppState {
     ai: Option<Arc<ai::Ai>>,
     /// When the end-of-day review is written and shown on the TV.
     review_at: chrono::NaiveTime,
-    /// How many new study cards to ask a day (`STUDY_NEW_PER_DAY`).
-    new_per_day: u32,
+    /// The study card on the TV, and how many new ones to ask a day.
+    study: Arc<srs::Rotation>,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -91,9 +91,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let review_at = chrono::NaiveTime::parse_from_str(&env_or("DAY_REVIEW_AT", "22:00"), "%H:%M")
         .map_err(|e| format!("DAY_REVIEW_AT: {e}"))?;
-    let new_per_day = env_or("STUDY_NEW_PER_DAY", "10")
-        .parse()
-        .map_err(|e| format!("STUDY_NEW_PER_DAY: {e}"))?;
+    let study = Arc::new(srs::Rotation::parse(
+        &env_or("STUDY_NEW_PER_DAY", "10"),
+        &env_or("STUDY_ROTATE_MIN", "10"),
+        &env_or("STUDY_REVEAL_SEC", "20"),
+    )?);
     let ai = ai::Ai::from_env(|name| env_or(name, "")).map(Arc::new);
     match &ai {
         Some(ai) => println!("AI: {}", ai.describe()),
@@ -109,7 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         admin,
         ai,
         review_at,
-        new_per_day,
+        study,
     };
     axum::serve(listener, app(state)).await?;
     Ok(())
@@ -191,10 +193,13 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
     let projects = tasks::progress(&s.pool).await?;
     let doing = tasks::doing(&s.pool).await?;
     let routine = routine::for_weekday(&s.pool, date.weekday()).await?;
+    let now = now();
+    let midnight = calendar::local_midnight(date).timestamp();
+    let study = s.study.current(&s.pool, now, midnight).await?;
     Ok(Panels::new(
         s.day,
         date,
-        now(),
+        now,
         Today {
             events,
             tasks,
@@ -202,6 +207,7 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
             doing,
             routine,
             review,
+            study,
         },
     ))
 }
@@ -249,7 +255,7 @@ mod tests {
             ai: None,
             // Always evening, so a stored review shows on the TV.
             review_at: chrono::NaiveTime::MIN,
-            new_per_day: 10,
+            study: Arc::new(srs::Rotation::parse("10", "10", "20").unwrap()),
         }
     }
 
@@ -295,6 +301,7 @@ mod tests {
             r#"id="routine-blocks""#,
             r#"id="routine""#,
             r#"id="review""#,
+            r#"id="study""#,
         ] {
             assert!(panels.contains(id), "panels fragment is missing {id}");
             assert!(tv.contains(id), "full page is missing {id}");
@@ -841,6 +848,18 @@ mod tests {
         .unwrap();
         assert!(due, "a new card is due at once");
         assert!(read("/admin/study").await.2.contains("1 due now"));
+        // It's on the TV, its answer still hidden.
+        assert!(
+            send(&s, get("/tv"))
+                .await
+                .2
+                .contains("What is &#60;T&#62;?")
+        );
+        let tv = send(&s, get("/tv/panels")).await.2;
+        assert!(
+            tv.contains("Study · <span") && tv.contains(r#"" hidden>A type"#),
+            "{tv}"
+        );
 
         // Edit the card and the topic; editing keeps the card's schedule.
         sqlx::query("UPDATE cards SET state = 2, last_review = 5, due = 99")

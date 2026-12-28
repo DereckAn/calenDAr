@@ -73,6 +73,19 @@
 </section>
 {% endmacro %}
 
+{% macro study(study) %}
+<section class="tv-side-box tv-study" id="study">
+  {% if let Some(s) = study %}
+  <h2>Study · <span class="tv-doing-proj">{{ s.topic }}</span></h2>
+  <p class="tv-question">{{ s.card.question }}</p>
+  <p class="tv-answer" data-reveal="{{ s.reveal_at }}"{% if !s.revealed %} hidden{% endif %}>{{ s.card.answer }}</p>
+  {% else %}
+  <h2>Study</h2>
+  <p class="tv-empty">No cards due</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
 {% macro review_items(title, items) %}
 <div class="tv-review-col">
   <div class="tv-cols" aria-hidden="true"><span></span><span>{{ title }}</span><span>Status</span></div>
