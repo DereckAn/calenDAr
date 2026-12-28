@@ -53,7 +53,7 @@ async fn list(State(s): State<AppState>) -> Response {
     let midnight = local_midnight(today()).timestamp();
     match (
         study::topics(&s.pool).await,
-        srs::queue(&s.pool, now(), midnight, s.new_per_day).await,
+        srs::queue(&s.pool, now(), midnight, s.study.new_per_day).await,
     ) {
         (Ok(topics), Ok(queue)) => {
             let due = queue.len();

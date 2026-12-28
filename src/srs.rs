@@ -2,11 +2,13 @@
 //! comes back. The dates come from FSRS (`rs_fsrs`) with its default
 //! settings: a card returns when I'd remember it about 90% of the time.
 
+use std::sync::Mutex;
+
 use chrono::{DateTime, Utc};
 use rs_fsrs::{FSRS, Rating, State};
 use sqlx::SqlitePool;
 
-use crate::study::Card;
+use crate::study::{self, Card};
 
 /// The cards to ask at `now`: the ones due for review, longest overdue first,
 /// then new cards, oldest first. New cards stop at `new_per_day`, counting the
@@ -41,6 +43,87 @@ pub async fn queue(
     .await?;
     cards.extend(new);
     Ok(cards)
+}
+
+/// The card on the TV (#28), shared by everyone who asks. Kept in memory:
+/// after a restart it starts over at the top of the queue.
+pub struct Rotation {
+    pub new_per_day: u32,
+    /// How long a card stays on, and when its answer shows, in seconds.
+    rotate: i64,
+    reveal: i64,
+    /// The card's id and since when it's on.
+    showing: Mutex<Option<(i64, i64)>>,
+}
+
+/// A card as the TV shows it.
+#[derive(Debug, PartialEq)]
+pub struct Shown {
+    pub card: Card,
+    pub topic: String,
+    /// When the answer shows, Unix seconds.
+    pub reveal_at: i64,
+    pub revealed: bool,
+}
+
+impl Rotation {
+    /// From `STUDY_NEW_PER_DAY`, `STUDY_ROTATE_MIN` and `STUDY_REVEAL_SEC`.
+    pub fn parse(new_per_day: &str, rotate_min: &str, reveal_sec: &str) -> Result<Self, String> {
+        let num = |name: &str, v: &str| {
+            v.trim()
+                .parse::<u32>()
+                .map_err(|_| format!("{name}: expected a whole number, got {v:?}"))
+        };
+        let rotate = i64::from(num("STUDY_ROTATE_MIN", rotate_min)?) * 60;
+        let reveal = i64::from(num("STUDY_REVEAL_SEC", reveal_sec)?);
+        if reveal >= rotate {
+            return Err("STUDY_REVEAL_SEC must be shorter than STUDY_ROTATE_MIN".into());
+        }
+        Ok(Self {
+            new_per_day: num("STUDY_NEW_PER_DAY", new_per_day)?,
+            rotate,
+            reveal,
+            showing: Mutex::new(None),
+        })
+    }
+
+    /// The card to show at `now`, None when nothing is due. It stays on until
+    /// its time is up or it's no longer due (rated, deleted, paused); then
+    /// comes the one after it in the queue, and after the last the first.
+    pub async fn current(
+        &self,
+        pool: &SqlitePool,
+        now: i64,
+        midnight: i64,
+    ) -> sqlx::Result<Option<Shown>> {
+        let queue = queue(pool, now, midnight, self.new_per_day).await?;
+        let Some((card, since)) = self.pick(queue, now) else {
+            return Ok(None);
+        };
+        let topic = study::topic(pool, card.topic_id).await?;
+        let reveal_at = since + self.reveal;
+        Ok(Some(Shown {
+            card,
+            topic: topic.map(|t| t.name).unwrap_or_default(),
+            reveal_at,
+            revealed: now >= reveal_at,
+        }))
+    }
+
+    fn pick(&self, mut queue: Vec<Card>, now: i64) -> Option<(Card, i64)> {
+        let mut showing = self.showing.lock().unwrap();
+        let on = showing.and_then(|(id, since)| {
+            let at = queue.iter().position(|c| c.id == id)?;
+            Some((at, since))
+        });
+        let (at, since) = match on {
+            Some((at, since)) if now < since + self.rotate => (at, since),
+            Some((at, _)) => ((at + 1) % queue.len(), now),
+            None => (0, now),
+        };
+        *showing = queue.get(at).map(|c| (c.id, since));
+        (at < queue.len()).then(|| (queue.swap_remove(at), since))
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -185,6 +268,51 @@ mod tests {
         assert_eq!(logged, "3333313");
 
         assert_eq!(rate(&pool, 9, Rating::Good, now).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn cards_take_turns_on_the_tv() {
+        let pool = with_cards(3).await;
+        let r = Rotation::parse("10", "10", "20").unwrap();
+        let at = async |t: i64| {
+            let shown = r.current(&pool, T0 + t, T0).await.unwrap();
+            shown.map(|s| (s.card.id, s.revealed))
+        };
+        // The question, then its answer, until the 10 minutes are over.
+        assert_eq!(at(0).await, Some((1, false)));
+        assert_eq!(at(19).await, Some((1, false)));
+        assert_eq!(at(20).await, Some((1, true)));
+        assert_eq!(at(599).await, Some((1, true)));
+        assert_eq!(at(605).await, Some((2, false)));
+        // Its 20 seconds count from when it came on.
+        assert_eq!(at(620).await, Some((2, false)));
+        assert_eq!(at(625).await, Some((2, true)));
+
+        // Rated: it makes room at once. After the last card, the first.
+        rate(&pool, 2, Rating::Easy, T0 + 630).await.unwrap();
+        assert_eq!(at(631).await, Some((1, false)));
+        assert_eq!(at(1231).await, Some((3, false)));
+        assert_eq!(at(1831).await, Some((1, false)));
+
+        // One card left: it asks again. None left: nothing to show.
+        rate(&pool, 3, Rating::Easy, T0 + 1840).await.unwrap();
+        assert_eq!(at(1900).await, Some((1, true)));
+        assert_eq!(at(2431).await, Some((1, false)));
+        rate(&pool, 1, Rating::Easy, T0 + 2440).await.unwrap();
+        assert_eq!(at(2441).await, None);
+    }
+
+    #[test]
+    fn rotation_settings() {
+        assert!(Rotation::parse("0", "1", "0").is_ok());
+        for (new, rotate, reveal) in [
+            ("ten", "10", "20"),
+            ("-1", "10", "20"),
+            ("10", "0", "0"),
+            ("10", "1", "60"),
+        ] {
+            assert!(Rotation::parse(new, rotate, reveal).is_err());
+        }
     }
 
     #[tokio::test]

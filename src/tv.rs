@@ -10,6 +10,7 @@ use crate::admin::{Status, board_status, board_time};
 use crate::calendar::{Event, local_midnight};
 use crate::review::Review;
 use crate::routine;
+use crate::srs::Shown;
 use crate::tasks::{Doing, Progress, Task};
 
 /// The part of the day the strip shows, in minutes after midnight.
@@ -428,6 +429,7 @@ pub struct Panels {
     pub more: usize,
     pub projects: Vec<ProjectBar>,
     pub review: Option<Review>,
+    pub study: Option<Shown>,
 }
 
 /// Unix seconds -> "HH:MM" in the laptop's time zone.
@@ -448,6 +450,8 @@ pub struct Today {
     pub routine: Vec<routine::Block>,
     /// Today's end-of-day review, in the evening (#40).
     pub review: Option<Review>,
+    /// The due card whose turn it is (#28).
+    pub study: Option<Shown>,
 }
 
 impl Panels {
@@ -460,6 +464,7 @@ impl Panels {
             doing,
             routine,
             review,
+            study,
         } = today;
         let (events, tasks) = (events.as_slice(), tasks.as_slice());
         let midnight = local_midnight(date).timestamp();
@@ -499,6 +504,7 @@ impl Panels {
             more,
             projects: projects.into_iter().map(ProjectBar::from).collect(),
             review,
+            study,
         }
     }
 }
