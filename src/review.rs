@@ -1,5 +1,5 @@
 //! End-of-day review (#40): the day's stats per block and task, and
-//! Claude's one line per item plus an honest verdict on top.
+//! the AI's one line per item plus an honest verdict on top.
 
 use std::{sync::Arc, time::Duration};
 
@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
 
-use crate::{admin::Status, calendar::local_midnight, claude::Claude, routine};
+use crate::{
+    admin::Status,
+    ai::{self, Ai},
+    calendar::local_midnight,
+    routine,
+};
 
 /// What happened today, as stored in `daily_reviews.stats_json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,7 +46,7 @@ pub struct TaskStat {
     pub notes: Vec<String>,
 }
 
-/// Claude's answer: one line per item (by id, "b0" or "t0") and a verdict.
+/// The AI's answer: one line per item (by id, "b0" or "t0") and a verdict.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
     pub lines: Vec<Line>,
@@ -62,7 +67,10 @@ pub enum Written {
     Note(String),
 }
 
-const NO_KEY: &str = "Set ANTHROPIC_API_KEY for a written review.";
+/// Why there's no written review without a key.
+fn no_key() -> String {
+    format!("{} for a written review.", ai::NO_KEY)
+}
 
 impl Written {
     fn to_text(&self) -> String {
@@ -75,7 +83,7 @@ impl Written {
     fn from_text(text: &str) -> Self {
         match serde_json::from_str(text) {
             Ok(s) => Written::Summary(s),
-            Err(_) if text.is_empty() => Written::Note(NO_KEY.into()),
+            Err(_) if text.is_empty() => Written::Note(no_key()),
             Err(_) => Written::Note(text.into()),
         }
     }
@@ -341,7 +349,7 @@ fn schema() -> serde_json::Value {
     })
 }
 
-/// The day as Claude reads it.
+/// The day as the AI reads it.
 fn prompt(stats: &Stats) -> String {
     let blocks = stats.blocks.iter().enumerate().map(|(i, b)| {
         json!({
@@ -370,7 +378,7 @@ fn prompt(stats: &Stats) -> String {
     json!({ "date": stats.date, "items": items }).to_string()
 }
 
-/// Claude's lines for the known ids only, and a verdict that isn't empty.
+/// The AI's lines for the known ids only, and a verdict that isn't empty.
 fn check(stats: &Stats, v: serde_json::Value) -> Result<Summary, String> {
     let mut s: Summary =
         serde_json::from_value(v).map_err(|e| format!("answer has the wrong shape: {e}"))?;
@@ -387,9 +395,9 @@ fn check(stats: &Stats, v: serde_json::Value) -> Result<Summary, String> {
     Ok(s)
 }
 
-async fn write(ai: Option<&Claude>, stats: &Stats) -> Written {
+async fn write(ai: Option<&Ai>, stats: &Stats) -> Written {
     let Some(ai) = ai else {
-        return Written::Note(NO_KEY.into());
+        return Written::Note(no_key());
     };
     if stats.blocks.is_empty() && stats.tasks.is_empty() {
         return Written::Note("Nothing planned or logged today.".into());
@@ -397,19 +405,19 @@ async fn write(ai: Option<&Claude>, stats: &Stats) -> Written {
     match ai.json(SYSTEM, &prompt(stats), schema()).await {
         Ok(v) => match check(stats, v) {
             Ok(s) => Written::Summary(s),
-            Err(e) => Written::Note(format!("Claude couldn't write the review: {e}.")),
+            Err(e) => Written::Note(format!("The AI couldn't write the review: {e}.")),
         },
         Err(e) => {
             eprintln!("review: {e}");
-            Written::Note(format!("Claude couldn't write the review: {e}."))
+            Written::Note(format!("The AI couldn't write the review: {e}."))
         }
     }
 }
 
-/// Builds the stats, asks Claude, and stores the review (replacing the day's).
+/// Builds the stats, asks the AI, and stores the review (replacing the day's).
 pub async fn generate(
     pool: &SqlitePool,
-    ai: Option<&Claude>,
+    ai: Option<&Ai>,
     date: NaiveDate,
     now: i64,
 ) -> sqlx::Result<Review> {
@@ -464,7 +472,7 @@ pub async fn history(pool: &SqlitePool) -> sqlx::Result<Vec<Review>> {
 }
 
 /// Background task: once it's `at` or later, review today if it has no review yet.
-pub fn spawn(pool: SqlitePool, ai: Option<Arc<Claude>>, at: NaiveTime) {
+pub fn spawn(pool: SqlitePool, ai: Option<Arc<Ai>>, at: NaiveTime) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_secs(60));
         loop {
@@ -570,13 +578,13 @@ mod tests {
             verdict: "ok".into(),
         });
         assert_eq!(Written::from_text(&s.to_text()), s);
-        let n = Written::Note("Claude couldn't write the review: HTTP 500.".into());
+        let n = Written::Note("The AI couldn't write the review: HTTP 500.".into());
         assert_eq!(Written::from_text(&n.to_text()), n);
-        assert_eq!(Written::from_text(""), Written::Note(NO_KEY.into()));
+        assert_eq!(Written::from_text(""), Written::Note(no_key()));
     }
 
     #[test]
-    fn checks_claudes_answer() {
+    fn checks_the_answer() {
         let s = stats();
         let ok = check(
             &s,

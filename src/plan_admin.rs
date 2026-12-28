@@ -2,7 +2,7 @@
 //! routine blocks, calendar events and scheduled tasks, plus the day's tasks
 //! that have no time yet. Tap a task to set or change its time. The week and
 //! month views lay out days and weeks, and move tasks between them. "Plan my
-//! day" (#58) shows Claude's suggested times as drafts to accept, edit or
+//! day" (#58) shows the AI's suggested times as drafts to accept, edit or
 //! reject. Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
@@ -19,6 +19,7 @@ use serde::Deserialize;
 use crate::{
     AppState,
     admin::{Status, bad_request, board_status, board_time, meta, now, server_error, today},
+    ai,
     calendar::{self, local_midnight, local_to_utc},
     page,
     planner::{self, PlanError},
@@ -70,7 +71,7 @@ pub enum Kind {
     Block,
     Event,
     Task,
-    /// A time Claude suggested, not accepted yet.
+    /// A time the AI suggested, not accepted yet.
     Draft,
 }
 
@@ -543,7 +544,7 @@ async fn set_time(
 
 // ---------- plan my day (#58) ----------
 
-/// Asks Claude for the day's times; they show as drafts on the day view.
+/// Asks the AI for the day's times; they show as drafts on the day view.
 async fn suggest(State(s): State<AppState>, Form(f): Form<DayQuery>) -> Response {
     let date = match parse_date(&f.date) {
         Ok(d) if d >= today() => d,
@@ -557,13 +558,13 @@ async fn suggest(State(s): State<AppState>, Form(f): Form<DayQuery>) -> Response
         Err(PlanError::Nothing(why)) => (StatusCode::OK, why.to_string()),
         Err(PlanError::NoKey) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            "Set ANTHROPIC_API_KEY to plan with Claude.".to_string(),
+            format!("{} to plan with AI.", ai::NO_KEY),
         ),
-        Err(PlanError::Claude(e)) => {
+        Err(PlanError::Ai(e)) => {
             eprintln!("planner: {e}");
             (
                 StatusCode::BAD_GATEWAY,
-                format!("Claude couldn't plan the day: {e}."),
+                format!("The AI couldn't plan the day: {e}."),
             )
         }
     };

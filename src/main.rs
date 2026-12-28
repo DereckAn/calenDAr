@@ -1,7 +1,7 @@
 mod admin;
+mod ai;
 mod auth;
 mod calendar;
-mod claude;
 mod plan_admin;
 mod planner;
 mod review;
@@ -34,9 +34,9 @@ struct AppState {
     day: DayRange,
     /// None when ADMIN_PIN is empty: admin pages are off.
     admin: Option<Arc<auth::Admin>>,
-    /// None when ANTHROPIC_API_KEY is empty: no AI planning, and reviews show
+    /// None without an AI key: no AI planning, and reviews show
     /// stats only.
-    ai: Option<Arc<claude::Claude>>,
+    ai: Option<Arc<ai::Ai>>,
     /// When the end-of-day review is written and shown on the TV.
     review_at: chrono::NaiveTime,
 }
@@ -81,13 +81,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let review_at = chrono::NaiveTime::parse_from_str(&env_or("DAY_REVIEW_AT", "22:00"), "%H:%M")
         .map_err(|e| format!("DAY_REVIEW_AT: {e}"))?;
-    let ai = claude::Claude::from_env(
-        &env_or("ANTHROPIC_API_KEY", ""),
-        &env_or("ANTHROPIC_MODEL", "claude-opus-5-5"),
-    )
-    .map(Arc::new);
-    if ai.is_none() {
-        println!("ANTHROPIC_API_KEY is empty: no AI planning, and the day review shows stats only");
+    let ai = ai::Ai::from_env(|name| env_or(name, "")).map(Arc::new);
+    match &ai {
+        Some(ai) => println!("AI: {}", ai.describe()),
+        None => println!("no AI key: no AI planning, and the day review shows stats only"),
     }
     review::spawn(pool.clone(), ai.clone(), review_at);
 
@@ -571,7 +568,7 @@ mod tests {
             "Ship review",
             "Done at last",
             "1 of 1 tasks landed",
-            "Set ANTHROPIC_API_KEY for a written review.",
+            "Set AI_API_KEY or ANTHROPIC_API_KEY for a written review.",
             "Regenerate",
         ] {
             assert!(page.contains(want), "{want} missing: {page}");
@@ -953,7 +950,7 @@ mod tests {
         // No API key: the day view says so.
         let (status, _, page) = send_form("/admin/plan/day/suggest", &form).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(page.contains("Set ANTHROPIC_API_KEY") && page.contains("Plan my day"));
+        assert!(page.contains("Set AI_API_KEY") && page.contains("Plan my day"));
 
         // Past days can't be planned.
         let yesterday = today - chrono::Days::new(1);
@@ -1005,12 +1002,12 @@ mod tests {
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(start(1).await.is_some() && start(2).await.is_none());
         let page = send(&s, authed(get(&url), &c)).await.2;
-        assert!(page.contains("12:30–13:30") && !page.contains("Suggested by Claude"));
+        assert!(page.contains("12:30–13:30") && !page.contains("Suggested times"));
 
         // Taking the time off later doesn't bring the suggestion back.
         send_form("/admin/plan/tasks/1/time", &format!("{form}&clear=1")).await;
         let page = send(&s, authed(get(&url), &c)).await.2;
-        assert!(!page.contains("Suggested by Claude"));
+        assert!(!page.contains("Suggested times"));
     }
 
     #[tokio::test]

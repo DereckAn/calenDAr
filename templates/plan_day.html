@@ -41,7 +41,7 @@
 
   {% if !drafts.is_empty() %}
   <section class="group drafts" id="drafts">
-    <h2>Suggested by Claude</h2>
+    <h2>Suggested times</h2>
     {% for d in drafts %}
     <form class="edit draft" id="draft-{{ d.id }}" method="post" action="/admin/plan/tasks/{{ d.id }}/time" aria-label="Suggestion for {{ d.title }}">
       <input type="hidden" name="date" value="{{ date }}">

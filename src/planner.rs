@@ -1,4 +1,4 @@
-//! "Plan my day" (#58): Claude suggests a time for each of the day's tasks,
+//! "Plan my day" (#58): the AI suggests a time for each of the day's tasks,
 //! the server checks every suggestion, and the good ones wait as drafts
 //! until I accept, edit or reject them on the day view.
 
@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
 use crate::{
+    ai::Ai,
     calendar::{self, local_midnight, local_to_utc},
-    claude::Claude,
     routine,
     tasks::{self, Task},
     tv::DayRange,
@@ -38,7 +38,7 @@ struct Fixed {
     end: i64,
 }
 
-/// What Claude plans with, and what its answer is checked against.
+/// What the AI plans with, and what its answer is checked against.
 #[derive(Debug)]
 struct Day {
     date: NaiveDate,
@@ -56,7 +56,7 @@ pub enum PlanError {
     NoKey,
     /// Nothing to plan, or no time left; says which.
     Nothing(&'static str),
-    Claude(String),
+    Ai(String),
     Db(sqlx::Error),
 }
 
@@ -190,7 +190,7 @@ fn schema() -> Value {
     })
 }
 
-/// The day as Claude reads it; every time is local.
+/// The day as the AI reads it; every time is local.
 fn prompt(day: &Day, now: i64) -> String {
     let local = |ts: i64, f: &str| {
         Local
@@ -277,12 +277,12 @@ fn check(day: &Day, answer: Value) -> Result<Vec<Draft>, String> {
     Ok(kept)
 }
 
-/// Asks Claude to plan `date` (today or later) and stores the suggestions
+/// Asks the AI to plan `date` (today or later) and stores the suggestions
 /// that pass `check`, replacing that day's drafts. On an error the old drafts
 /// stay.
 pub async fn plan_day(
     pool: &SqlitePool,
-    ai: Option<&Claude>,
+    ai: Option<&Ai>,
     range: DayRange,
     date: NaiveDate,
     today: NaiveDate,
@@ -299,11 +299,11 @@ pub async fn plan_day(
     let answer = ai
         .json(SYSTEM, &prompt(&day, now), schema())
         .await
-        .map_err(PlanError::Claude)?;
-    let found = check(&day, answer).map_err(PlanError::Claude)?;
+        .map_err(PlanError::Ai)?;
+    let found = check(&day, answer).map_err(PlanError::Ai)?;
     if found.is_empty() {
         return Err(PlanError::Nothing(
-            "Claude found no time that fits these tasks.",
+            "The AI found no time that fits these tasks.",
         ));
     }
     store(pool, date, today, &found).await?;
