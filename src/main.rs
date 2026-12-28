@@ -3,6 +3,7 @@ mod ai;
 mod auth;
 mod backup;
 mod calendar;
+mod card_drafts;
 mod plan_admin;
 mod planner;
 mod review;
@@ -993,6 +994,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(logged, [(1, 3)]);
+    }
+
+    #[tokio::test]
+    async fn cards_from_notes() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let write = async |path: &str, form: &str| {
+            let (status, _, body) = send(&s, authed(post_form(path, form), &c)).await;
+            (status, body)
+        };
+        write("/admin/study", "name=Rust").await;
+
+        // No AI key: the page says so, and keeps the notes.
+        let page = send(&s, authed(get("/admin/study/1/drafts"), &c)).await.2;
+        assert!(page.contains("AI is off"));
+        let (status, page) = write("/admin/study/1/drafts", "notes=My+notes").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("AI is off") && page.contains(">My notes</textarea>"));
+
+        // Only the ticked drafts are saved, as edited, with the source.
+        let save = "/admin/study/1/drafts/save";
+        let form = "source=Book&keep=on&question=Q1&answer=A1&question=Q2&answer=A2\
+                    &keep=on&question=Q3+edited&answer=A3";
+        assert_eq!(write(save, form).await.0, StatusCode::SEE_OTHER);
+        let cards: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT question, answer, source FROM cards ORDER BY id")
+                .fetch_all(&s.pool)
+                .await
+                .unwrap();
+        let card = |q: &str, a: &str| (q.to_string(), a.to_string(), "Book".to_string());
+        assert_eq!(cards, [card("Q1", "A1"), card("Q3 edited", "A3")]);
+
+        // Nothing ticked, or one bad card: nothing is saved.
+        for bad in [
+            "question=Q&answer=A",
+            "keep=on&question=Q&answer=A&keep=on&question=&answer=A",
+        ] {
+            assert_eq!(write(save, bad).await.0, StatusCode::BAD_REQUEST);
+        }
+        for (path, form) in [
+            ("/admin/study/9/drafts", "notes=x"),
+            ("/admin/study/9/drafts/save", "keep=on&question=Q&answer=A"),
+        ] {
+            assert_eq!(write(path, form).await.0, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(
+            write("/admin/study/1/drafts", "notes=+").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM cards")
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
     }
 
     #[tokio::test]

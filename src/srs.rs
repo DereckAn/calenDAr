@@ -225,9 +225,8 @@ mod tests {
             answer: "A".into(),
             source: String::new(),
         };
-        for _ in 0..n {
-            assert!(study::create_card(&pool, topic, &e, T0).await.unwrap());
-        }
+        let cards = vec![e; n];
+        assert!(study::create_cards(&pool, topic, &cards, T0).await.unwrap());
         pool
     }
 

@@ -13,6 +13,8 @@
     <button type="submit" class="go">Add card</button>
   </form>
 
+  <p class="review-link"><a class="ghost" href="/admin/study/{{ topic.id }}/drafts">Cards from notes</a></p>
+
   {% if !cards.is_empty() %}
   <section class="group study-cards">
     <h2>Cards</h2>
