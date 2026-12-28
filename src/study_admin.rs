@@ -13,9 +13,11 @@ use serde::Deserialize;
 
 use crate::{
     AppState,
-    admin::{bad_request, now, server_error},
+    admin::{bad_request, now, server_error, today},
+    calendar::local_midnight,
     page,
     routine_admin::hex_color,
+    srs,
     study::{self, Card, CardEdit, Topic, TopicEdit},
 };
 
@@ -43,12 +45,21 @@ fn not_found() -> Response {
 #[template(path = "study.html")]
 struct ListPage {
     topics: Vec<Topic>,
+    /// Cards to ask now, new ones up to today's limit.
+    due: usize,
 }
 
 async fn list(State(s): State<AppState>) -> Response {
-    match study::topics(&s.pool).await {
-        Ok(topics) => page(ListPage { topics }).await,
-        Err(e) => server_error(e),
+    let midnight = local_midnight(today()).timestamp();
+    match (
+        study::topics(&s.pool).await,
+        srs::queue(&s.pool, now(), midnight, s.new_per_day).await,
+    ) {
+        (Ok(topics), Ok(queue)) => {
+            let due = queue.len();
+            page(ListPage { topics, due }).await
+        }
+        (Err(e), _) | (_, Err(e)) => server_error(e),
     }
 }
 

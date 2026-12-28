@@ -1,5 +1,5 @@
-//! Study topics and their question/answer cards (#26). Scheduling the cards
-//! comes with #27: until then every card is new and due.
+//! Study topics and their question/answer cards (#26). Which cards
+//! to ask and when they come back is in srs.rs.
 
 use sqlx::SqlitePool;
 
