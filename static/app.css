@@ -835,12 +835,15 @@ p { color: var(--muted); }
 .chip-title { font-size: 14px; overflow-wrap: anywhere; }
 .chip.done { border-left-color: var(--green); }
 .chip.done .chip-title { color: var(--b-dim); text-decoration: line-through; }
+.chip.draft { background: none; border: 1px dashed var(--amber); }
 .chip .move select { max-width: 6.5rem; }
 
 .month-week { padding: 0.8rem 0; border-bottom: 1px solid var(--b-line); }
 .month-week.current h2 b { color: var(--amber); }
 
 @media (min-width: 900px) {
+  /* Suggested days (#59); one column on the phone. */
+  .wide .draft-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; align-items: start; }
   .board-main.wide { max-width: 82rem; }
   .week-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.5rem; border-top: none; }
   .week-day { min-height: 14rem; padding: 0.6rem; border: 1px solid var(--b-line); }

@@ -1011,6 +1011,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accept_or_reject_days_and_weeks() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let today = chrono::Local::now().date_naive();
+        let monday = tasks::week_start(today) + chrono::Days::new(7);
+        let wednesday = monday + chrono::Days::new(2);
+        let first = chrono::Datelike::with_day(&monday, 1).unwrap();
+        let week = format!("/admin/plan/week?date={monday}");
+        let month = format!("/admin/plan/month?date={first}");
+        let send_form =
+            async |path: &str, body: &str| send(&s, authed(post_form(path, body), &c)).await;
+
+        for (what, date) in [("week", monday), ("month", first)] {
+            let path = format!("/admin/plan/{what}/suggest");
+            let form = format!("date={date}");
+            assert_eq!(
+                send(&s, post_form(&path, &form)).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            let (status, _, page) = send_form(&path, &form).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(page.contains("Set AI_API_KEY"));
+            assert!(page.contains(&format!("Plan my {what}")));
+            assert_eq!(
+                send_form(&path, "date=2020-01-01").await.0,
+                StatusCode::BAD_REQUEST
+            );
+            let old = format!("/admin/plan/{what}?date=2020-01-01");
+            let page = send(&s, authed(get(&old), &c)).await.2;
+            assert!(!page.contains("Plan my"));
+        }
+
+        // Two tasks of next week with a day, a goal with a week.
+        for (title, horizon, date, to, slot) in [
+            ("Essay", "week", monday, "today", wednesday),
+            ("Taxes", "week", monday, "today", wednesday),
+            ("Trip", "month", first, "week", monday),
+        ] {
+            let id = tasks::create(&s.pool, title, horizon, date, 0)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO move_drafts VALUES (?, ?, ?, 'Free <day>')")
+                .bind(id)
+                .bind(to)
+                .bind(slot.to_string())
+                .execute(&s.pool)
+                .await
+                .unwrap();
+        }
+        let page = send(&s, authed(get(&week), &c)).await.2;
+        assert!(page.contains("Suggested days") && page.contains("Plan again"));
+        assert!(page.contains(r#"id="draft-1""#) && page.contains(r##"href="#draft-2""##));
+        assert!(page.contains(&format!(r#"<option value="day:{wednesday}" selected>"#)));
+        assert!(!page.contains("<day>") && !page.contains("Trip"));
+        let page = send(&s, authed(get(&month), &c)).await.2;
+        assert!(page.contains("Suggested weeks") && page.contains(r#"id="draft-3""#));
+        assert!(page.contains(&format!(r#"<option value="week:{monday}" selected>"#)));
+        assert!(!page.contains(r#"id="draft-1""#));
+
+        let at = async |id| {
+            let t = tasks::get(&s.pool, id).await.unwrap().unwrap();
+            (t.horizon, t.horizon_date.unwrap())
+        };
+        assert_eq!(
+            at(1).await,
+            ("week".into(), monday.to_string()),
+            "a draft moves nothing"
+        );
+
+        // Accept one on another day, reject the other; back to the week.
+        let accept = format!("to=day:{monday}&back={week}");
+        let (status, headers, _) = send_form("/admin/plan/tasks/1/move", &accept).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], week.as_str());
+        let reject = format!("to=day:{wednesday}&back={week}");
+        let (_, headers, _) = send_form("/admin/plan/tasks/2/reject", &reject).await;
+        assert_eq!(headers["location"], week.as_str());
+        assert_eq!(at(1).await, ("today".into(), monday.to_string()));
+        assert_eq!(at(2).await, ("week".into(), monday.to_string()));
+        let page = send(&s, authed(get(&week), &c)).await.2;
+        assert!(!page.contains("Suggested days") && page.contains("Taxes"));
+
+        let accept = format!("to=week:{monday}&back={month}");
+        send_form("/admin/plan/tasks/3/move", &accept).await;
+        assert_eq!(at(3).await, ("week".into(), monday.to_string()));
+        let drafts: i64 = sqlx::query_scalar("SELECT count(*) FROM move_drafts")
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+        assert_eq!(drafts, 0);
+    }
+
+    #[tokio::test]
     async fn week_and_month_plans() {
         let s = state(true).await;
         let c = login(&s).await;

@@ -2,7 +2,7 @@
 //! routine blocks, calendar events and scheduled tasks, plus the day's tasks
 //! that have no time yet. Tap a task to set or change its time. The week and
 //! month views lay out days and weeks, and move tasks between them. "Plan my
-//! day" (#58) shows the AI's suggested times as drafts to accept, edit or
+//! day" (#58), week and month (#59) shows the AI's suggested times as drafts to accept, edit or
 //! reject. Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
@@ -22,7 +22,7 @@ use crate::{
     ai,
     calendar::{self, local_midnight, local_to_utc},
     page,
-    planner::{self, PlanError},
+    planner::{self, MoveDraft, PlanError, Spread},
     routine,
     tasks::{self, Target, Task, week_start},
     tv::DayRange,
@@ -37,7 +37,9 @@ pub fn routes() -> Router<AppState> {
         .route("/plan/tasks/{id}/time", post(set_time))
         .route("/plan/tasks/{id}/reject", post(reject))
         .route("/plan/week", get(week))
+        .route("/plan/week/suggest", post(suggest_week))
         .route("/plan/month", get(month))
+        .route("/plan/month/suggest", post(suggest_month))
         .route("/plan/tasks/{id}/move", post(move_task))
 }
 
@@ -552,35 +554,101 @@ async fn suggest(State(s): State<AppState>, Form(f): Form<DayQuery>) -> Response
         Err(msg) => return bad_request(&msg),
     };
     let planned = planner::plan_day(&s.pool, s.ai.as_deref(), s.day, date, today(), now()).await;
-    let (status, note) = match planned {
-        Ok(()) => return Redirect::to(&format!("{}#drafts", day_href(date))).into_response(),
-        Err(PlanError::Db(e)) => return server_error(e),
-        Err(PlanError::Nothing(why)) => (StatusCode::OK, why.to_string()),
-        Err(PlanError::NoKey) => (
+    match planned {
+        Ok(()) => Redirect::to(&format!("{}#drafts", day_href(date))).into_response(),
+        Err(PlanError::Db(e)) => server_error(e),
+        Err(e) => {
+            let (status, note) = plan_note(e);
+            (status, day_view(&s, date, None, Some(note)).await).into_response()
+        }
+    }
+}
+
+/// Why there are no suggestions, for the page.
+fn plan_note(e: PlanError) -> (StatusCode, String) {
+    match e {
+        PlanError::Nothing(why) => (StatusCode::OK, why.to_string()),
+        PlanError::NoKey => (
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{} to plan with AI.", ai::NO_KEY),
         ),
-        Err(PlanError::Ai(e)) => {
+        PlanError::Ai(e) => {
             eprintln!("planner: {e}");
             (
                 StatusCode::BAD_GATEWAY,
-                format!("The AI couldn't plan the day: {e}."),
+                format!("The AI couldn't make a plan: {e}."),
             )
         }
+        // Callers answer this one with a server error.
+        PlanError::Db(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// "Plan my week": days for the week's tasks, as drafts on the week view.
+async fn suggest_week(State(s): State<AppState>, Form(f): Form<DayQuery>) -> Response {
+    let monday = match parse_date(&f.date) {
+        Ok(d) => week_start(d),
+        Err(msg) => return bad_request(&msg),
     };
-    (status, day_view(&s, date, None, Some(note)).await).into_response()
+    match suggest_spread(&s, Spread::Week(monday)).await {
+        Ok(()) => Redirect::to(&format!("{}#drafts", week_href(monday))).into_response(),
+        Err(Ok((status, note))) => {
+            (status, week_view(&s, monday, Some(note)).await).into_response()
+        }
+        Err(Err(res)) => res,
+    }
+}
+
+/// "Plan my month": weeks for the month's goals, as drafts on the month view.
+async fn suggest_month(State(s): State<AppState>, Form(f): Form<DayQuery>) -> Response {
+    let first = match parse_date(&f.date) {
+        Ok(d) => first_of_month(d),
+        Err(msg) => return bad_request(&msg),
+    };
+    match suggest_spread(&s, Spread::Month(first)).await {
+        Ok(()) => Redirect::to(&format!("{}#drafts", month_href(first))).into_response(),
+        Err(Ok((status, note))) => {
+            (status, month_view(&s, first, Some(note)).await).into_response()
+        }
+        Err(Err(res)) => res,
+    }
+}
+
+/// Fails with a note to show on the page, or with a finished response.
+async fn suggest_spread(
+    s: &AppState,
+    spread: Spread,
+) -> Result<(), Result<(StatusCode, String), Response>> {
+    if spread.slots(today()).is_empty() {
+        return Err(Err(bad_request("That time is over")));
+    }
+    planner::plan_spread(&s.pool, s.ai.as_deref(), s.day, spread, today(), now())
+        .await
+        .map_err(|e| match e {
+            PlanError::Db(e) => Err(server_error(e)),
+            e => Ok(plan_note(e)),
+        })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RejectForm {
+    date: String,
+    /// The week or month view it was rejected on; empty on the day view.
+    back: String,
 }
 
 async fn reject(
     State(s): State<AppState>,
     Path(id): Path<i64>,
-    Form(f): Form<DayQuery>,
+    Form(f): Form<RejectForm>,
 ) -> Response {
     let date = match parse_date(&f.date) {
         Ok(d) => d,
         Err(msg) => return bad_request(&msg),
     };
     match planner::drop_draft(&s.pool, id).await {
+        Ok(()) if !f.back.is_empty() => Redirect::to(safe_back(&f.back)).into_response(),
         Ok(()) => Redirect::to(&day_href(date)).into_response(),
         Err(e) => server_error(e),
     }
@@ -619,8 +687,20 @@ struct Chip {
     /// "07:00" when it has a time on its day.
     time: String,
     done: bool,
+    /// Suggested here, not accepted yet.
+    draft: bool,
     meta: String,
     href: String,
+}
+
+/// A suggested day or week to accept (as is or another) or reject.
+struct MoveCard {
+    id: i64,
+    title: String,
+    meta: String,
+    reason: String,
+    /// The suggested `MoveOpt` value.
+    to: String,
 }
 
 /// A choice in a task's "Move…" menu: `value` is what `parse_target` reads.
@@ -655,6 +735,11 @@ struct WeekPage {
     days: Vec<DayCol>,
     unplaced: Vec<ListRow>,
     options: Vec<MoveOpt>,
+    /// The week's Monday, for "Plan my week".
+    date: String,
+    drafts: Vec<MoveCard>,
+    can_plan: bool,
+    note: Option<String>,
 }
 
 struct WeekRow {
@@ -681,6 +766,11 @@ struct MonthPage {
     weeks: Vec<WeekRow>,
     unplaced: Vec<ListRow>,
     options: Vec<MoveOpt>,
+    /// The month's first day, for "Plan my month".
+    date: String,
+    drafts: Vec<MoveCard>,
+    can_plan: bool,
+    note: Option<String>,
 }
 
 /// "DEC 7 – 13", or "NOV 30 – DEC 6" across months.
@@ -755,26 +845,58 @@ fn chip(t: &Task, href: String) -> Chip {
             .and_then(|ts| Local.timestamp_opt(ts, 0).single())
             .map_or_else(String::new, |l| l.format("%H:%M").to_string()),
         done: t.status == "done",
+        draft: false,
         meta: t.project.clone().unwrap_or_default(),
         href,
     }
+}
+
+/// The drafts for `date`, as dashed chips that link to their cards.
+fn draft_chips(drafts: &[(MoveDraft, Task)], date: NaiveDate) -> impl Iterator<Item = Chip> {
+    drafts
+        .iter()
+        .filter(move |(d, _)| d.date == date)
+        .map(|(_, t)| Chip {
+            draft: true,
+            ..chip(t, format!("#draft-{}", t.id))
+        })
+}
+
+/// `kind` is "day" or "week", as `parse_target` reads it.
+fn move_cards(drafts: Vec<(MoveDraft, Task)>, kind: &str) -> Vec<MoveCard> {
+    drafts
+        .into_iter()
+        .map(|(d, t)| MoveCard {
+            id: t.id,
+            meta: meta(&t, today()),
+            title: t.title,
+            reason: d.reason,
+            to: format!("{kind}:{}", ymd(d.date)),
+        })
+        .collect()
 }
 
 async fn week(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response {
     let Ok(date) = parse_date(&q.date) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let monday = week_start(date);
+    week_view(&s, week_start(date), None).await
+}
+
+async fn week_view(s: &AppState, monday: NaiveDate, note: Option<String>) -> Response {
+    let spread = Spread::Week(monday);
     let sunday = monday + Days::new(6);
     let is_this_week = monday == week_start(today());
     let data = async {
+        let unplaced = spread.waiting(&s.pool, today()).await?;
         Ok::<_, sqlx::Error>((
             tasks::on_days(&s.pool, monday, sunday).await?,
-            tasks::unplaced(&s.pool, "week", monday, is_this_week).await?,
+            planner::move_drafts(&s.pool, spread, &unplaced, today()).await?,
+            unplaced,
         ))
     }
     .await;
-    let (on_days, unplaced) = match data {
+    let (on_days, drafts, unplaced) = match data {
         Ok(d) => d,
         Err(e) => return server_error(e),
     };
@@ -790,6 +912,7 @@ async fn week(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response 
                 .iter()
                 .filter(|t| t.horizon_date.as_deref() == Some(ymd(d).as_str()))
                 .map(|t| chip(t, format!("{}&task={}#set", day_href(d), t.id)))
+                .chain(draft_chips(&drafts, d))
                 .collect(),
         })
         .collect();
@@ -825,6 +948,10 @@ async fn week(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response 
         days,
         unplaced: list_rows(&unplaced, now()),
         options,
+        date: ymd(monday),
+        drafts: move_cards(drafts, "day"),
+        can_plan: !spread.slots(today()).is_empty(),
+        note,
     })
     .await
 }
@@ -833,19 +960,25 @@ async fn month(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response
     let Ok(date) = parse_date(&q.date) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let first = first_of_month(date);
+    month_view(&s, first_of_month(date), None).await
+}
+
+async fn month_view(s: &AppState, first: NaiveDate, note: Option<String>) -> Response {
+    let spread = Spread::Month(first);
     let mondays = weeks_of_month(first);
     let (from, to) = (mondays[0], *mondays.last().expect("a month has weeks"));
     let is_this_month = first == first_of_month(today());
     let data = async {
+        let unplaced = spread.waiting(&s.pool, today()).await?;
         Ok::<_, sqlx::Error>((
             tasks::in_weeks(&s.pool, from, to).await?,
             tasks::on_days(&s.pool, from, to + Days::new(6)).await?,
-            tasks::unplaced(&s.pool, "month", first, is_this_month).await?,
+            planner::move_drafts(&s.pool, spread, &unplaced, today()).await?,
+            unplaced,
         ))
     }
     .await;
-    let (in_weeks, on_days, unplaced) = match data {
+    let (in_weeks, on_days, drafts, unplaced) = match data {
         Ok(d) => d,
         Err(e) => return server_error(e),
     };
@@ -865,6 +998,7 @@ async fn month(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response
                     .iter()
                     .filter(|t| t.horizon_date.as_deref() == Some(monday.as_str()))
                     .map(|t| chip(t, format!("/admin/tasks/{}", t.id)))
+                    .chain(draft_chips(&drafts, m))
                     .collect(),
                 on_days: on_days
                     .iter()
@@ -906,6 +1040,10 @@ async fn month(State(s): State<AppState>, Query(q): Query<DayQuery>) -> Response
         weeks,
         unplaced: list_rows(&unplaced, now()),
         options,
+        date: ymd(first),
+        drafts: move_cards(drafts, "week"),
+        can_plan: !spread.slots(today()).is_empty(),
+        note,
     })
     .await
 }
@@ -927,8 +1065,13 @@ async fn move_task(
         Err(msg) => return bad_request(&msg),
     };
     match tasks::move_to(&s.pool, id, target).await {
-        Ok(true) => Redirect::to(safe_back(&f.back)).into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return server_error(e),
+    }
+    // Accepting a suggestion comes through here too; either way it's settled.
+    match planner::drop_draft(&s.pool, id).await {
+        Ok(()) => Redirect::to(safe_back(&f.back)).into_response(),
         Err(e) => server_error(e),
     }
 }
