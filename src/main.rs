@@ -141,6 +141,7 @@ fn app(state: AppState) -> Router {
     Router::new()
         .route("/tv", get(tv_page))
         .route("/tv/panels", get(tv_panels))
+        .route("/tv/study", get(tv_study))
         .route("/login", get(auth::login_form).post(auth::login_submit))
         .route("/logout", post(auth::logout))
         .nest("/admin", admin::routes(state.clone()))
@@ -194,8 +195,7 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
     let doing = tasks::doing(&s.pool).await?;
     let routine = routine::for_weekday(&s.pool, date.weekday()).await?;
     let now = now();
-    let midnight = calendar::local_midnight(date).timestamp();
-    let study = s.study.current(&s.pool, now, midnight).await?;
+    let study = study_card(s, now, date).await?;
     Ok(Panels::new(
         s.day,
         date,
@@ -210,6 +210,26 @@ async fn tv_data(s: &AppState) -> Result<Panels, sqlx::Error> {
             study,
         },
     ))
+}
+
+async fn study_card(
+    s: &AppState,
+    now: i64,
+    date: chrono::NaiveDate,
+) -> sqlx::Result<Option<srs::Shown>> {
+    let midnight = calendar::local_midnight(date).timestamp();
+    s.study.current(&s.pool, now, midnight).await
+}
+
+/// Just the id of the study card that should be on, empty for none. The TV
+/// asks every few seconds, to move on soon after I rate one (#29).
+async fn tv_study(State(s): State<AppState>) -> Response {
+    match study_card(&s, now(), chrono::Local::now().date_naive()).await {
+        Ok(shown) => shown
+            .map_or_else(String::new, |s| s.card.id.to_string())
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn tv_page(State(s): State<AppState>) -> Response {
@@ -926,6 +946,53 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn rate_cards_from_the_phone() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let read = async |path: &str| send(&s, authed(get(path), &c)).await.2;
+        let write =
+            async |path: &str, form: &str| send(&s, authed(post_form(path, form), &c)).await.0;
+        assert!(read("/admin/review").await.contains("No cards due"));
+        assert_eq!(send(&s, get("/tv/study")).await.2, "");
+        assert_eq!(
+            send(&s, post_form("/admin/review", "card=1&rating=3"))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        write("/admin/study", "name=Rust").await;
+        for q in ["First", "Second"] {
+            let card = format!("question={q}&answer=A");
+            write("/admin/study/1/cards", &card).await;
+        }
+        // The phone and the TV show the same card.
+        assert!(read("/admin/review").await.contains("First"));
+        assert!(
+            send(&s, get("/tv/panels"))
+                .await
+                .2
+                .contains(r#"data-card="1""#)
+        );
+
+        // Rating it moves both on. A second tap changes nothing.
+        for bad in ["card=1&rating=0", "card=1&rating=5"] {
+            assert_eq!(write("/admin/review", bad).await, StatusCode::BAD_REQUEST);
+        }
+        for _ in 0..2 {
+            let status = write("/admin/review", "card=1&rating=3").await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+        }
+        assert_eq!(send(&s, get("/tv/study")).await.2, "2");
+        assert!(read("/admin/review").await.contains("Second"));
+        let logged: Vec<(i64, i64)> = sqlx::query_as("SELECT card_id, rating FROM review_log")
+            .fetch_all(&s.pool)
+            .await
+            .unwrap();
+        assert_eq!(logged, [(1, 3)]);
     }
 
     #[tokio::test]

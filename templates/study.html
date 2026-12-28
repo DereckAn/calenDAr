@@ -5,6 +5,7 @@
 <main class="board-main">
   <div class="bar"><a href="/admin">← Departures</a><span>{{ due }} due now</span></div>
   <h1 class="edit-title">Study</h1>
+  {% if due > 0 %}<p class="review-link"><a class="go" href="/admin/review">Review now</a></p>{% endif %}
 
   <form class="cmd" method="post" action="/admin/study">
     <div class="cmd-line">
