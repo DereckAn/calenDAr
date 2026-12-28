@@ -5,3 +5,27 @@
       <input name="source" value="{{ source }}" maxlength="200" autocomplete="off">
     </label>
 {% endmacro %}
+
+{#- AI drafts (#30, #73): tick the ones to keep, edit, save them together. -#}
+{% macro draft_cards(topic, source, drafts, followup_of) %}
+  <p class="hint">Nothing is saved yet. Tick the cards to keep, change what you like, then save.</p>
+  <form method="post" action="/admin/study/{{ topic }}/drafts/save" onsubmit="if (!this.querySelector('[name=keep]:checked')) { alert('Tick the cards to keep first.'); return false; } this.querySelector('.go').disabled = true;">
+    <input type="hidden" name="source" value="{{ source }}">
+    {% if let Some(id) = followup_of %}<input type="hidden" name="followup_of" value="{{ id }}">{% endif %}
+    {% for d in drafts.iter() %}
+    <fieldset class="edit draft">
+      <label class="check"><input type="checkbox" name="keep"> Keep this card</label>
+      <label>Question <textarea name="question" rows="3" required maxlength="500">{{ d.question }}</textarea></label>
+      <label>Answer <textarea name="answer" rows="5" required maxlength="2000">{{ d.answer }}</textarea></label>
+    </fieldset>
+    {% endfor %}
+    <div class="edit"><button type="submit" class="go">Save ticked cards</button></div>
+  </form>
+{% endmacro %}
+
+{#- Asks the AI about a missed card (#73). -#}
+{% macro explain_button(card, label) %}
+<form class="suggest" method="post" action="/admin/cards/{{ card }}/followups" onsubmit="const b = this.querySelector('button'); b.disabled = true; b.dataset.label = b.textContent; b.textContent = 'Thinking…'">
+  <button type="submit" class="ghost">{{ label }}</button>
+</form>
+{% endmacro %}

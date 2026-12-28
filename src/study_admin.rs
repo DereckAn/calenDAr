@@ -1,11 +1,11 @@
 //! Phone pages for study topics and cards (#26): add, edit and delete; and
-//! rating the card that's on the TV (#29); and cards the AI drafts from notes (#30).
+//! rating the card that's on the TV (#29); and cards the AI drafts from notes (#30) or after a miss (#73).
 //! Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
 use axum::{
     Form, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -17,7 +17,7 @@ use crate::{
     AppState,
     admin::{bad_request, now, server_error, today},
     calendar::local_midnight,
-    card_drafts::{self, Draft},
+    card_drafts::{self, Draft, FollowUp},
     page,
     routine_admin::hex_color,
     srs,
@@ -35,6 +35,7 @@ pub fn routes() -> Router<AppState> {
         .route("/review", get(review_page).post(rate))
         .route("/cards/{id}", get(card_page).post(save_card))
         .route("/cards/{id}/delete", post(delete_card))
+        .route("/cards/{id}/followups", post(follow_ups))
 }
 
 fn to_topic(id: i64) -> Response {
@@ -185,7 +186,7 @@ async fn create_card(
         Ok(e) => e,
         Err(msg) => return bad_request(&msg),
     };
-    match study::create_cards(&s.pool, topic, &[edit], now()).await {
+    match study::create_cards(&s.pool, topic, &[edit], None, now()).await {
         Ok(true) => to_topic(topic),
         Ok(false) => not_found(),
         Err(e) => server_error(e),
@@ -281,8 +282,7 @@ async fn draft_cards(
         .ok_or_else(|| bad_request("Paste notes of up to 20000 characters"))?;
     let source = card_source(&f.source).map_err(|msg| bad_request(&msg))?;
     let topic = find_topic(&s, id).await?;
-    let cards = study::cards(&s.pool, id).await.map_err(server_error)?;
-    let known: Vec<String> = cards.into_iter().map(|c| c.question).collect();
+    let known = questions(&s, id).await?;
     let (drafts, error) =
         match card_drafts::write(s.ai.as_deref(), &topic.name, &notes, &known).await {
             Ok(drafts) => (drafts, None),
@@ -294,6 +294,37 @@ async fn draft_cards(
         source,
         drafts,
         error,
+    })
+    .await)
+}
+
+/// The questions a topic already has, newest first.
+async fn questions(s: &AppState, topic: i64) -> Result<Vec<String>, Response> {
+    let cards = study::cards(&s.pool, topic).await.map_err(server_error)?;
+    Ok(cards.into_iter().map(|c| c.question).collect())
+}
+
+/// Explains a card I missed and drafts more questions on its idea (#73).
+#[derive(Template)]
+#[template(path = "study_followups.html")]
+struct FollowUpsPage {
+    topic: Topic,
+    card: Card,
+    result: Result<FollowUp, String>,
+}
+
+async fn follow_ups(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, Response> {
+    let card = study::card(&s.pool, id)
+        .await
+        .map_err(server_error)?
+        .ok_or_else(not_found)?;
+    let topic = find_topic(&s, card.topic_id).await?;
+    let known = questions(&s, topic.id).await?;
+    let result = card_drafts::follow_up(s.ai.as_deref(), &topic.name, &card, &known).await;
+    Ok(page(FollowUpsPage {
+        topic,
+        card,
+        result,
     })
     .await)
 }
@@ -327,11 +358,17 @@ async fn save_drafts(
     Path(id): Path<i64>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
+    // Sent with the follow-ups on a missed card (#73).
+    let missed = fields
+        .iter()
+        .find(|(name, _)| name == "followup_of")
+        .and_then(|(_, v)| v.parse().ok());
     let cards = match kept(fields) {
         Ok(c) => c,
         Err(msg) => return bad_request(&msg),
     };
-    match study::create_cards(&s.pool, id, &cards, now()).await {
+    match study::create_cards(&s.pool, id, &cards, missed, now()).await {
+        Ok(true) if missed.is_some() => Redirect::to("/admin/review").into_response(),
         Ok(true) => to_topic(id),
         Ok(false) => not_found(),
         Err(e) => server_error(e),
@@ -344,13 +381,27 @@ async fn save_drafts(
 #[template(path = "study_review.html")]
 struct ReviewPage {
     shown: Option<srs::Shown>,
+    /// The card I just rated Again, to offer an explanation (#73).
+    missed: Option<Card>,
+}
+
+#[derive(Deserialize)]
+struct ReviewQuery {
+    missed: Option<i64>,
 }
 
 /// The card that's on the TV now.
-async fn review_page(State(s): State<AppState>) -> Response {
+async fn review_page(State(s): State<AppState>, Query(q): Query<ReviewQuery>) -> Response {
     let midnight = local_midnight(today()).timestamp();
+    let missed = match q.missed {
+        Some(id) => match study::card(&s.pool, id).await {
+            Ok(card) => card,
+            Err(e) => return server_error(e),
+        },
+        None => None,
+    };
     match s.study.current(&s.pool, now(), midnight).await {
-        Ok(shown) => page(ReviewPage { shown }).await,
+        Ok(shown) => page(ReviewPage { shown, missed }).await,
         Err(e) => server_error(e),
     }
 }
@@ -372,6 +423,9 @@ async fn rate(State(s): State<AppState>, Form(f): Form<RatingForm>) -> Response 
         _ => return bad_request("Rate a card from 1 to 4"),
     };
     match srs::rate(&s.pool, f.card, rating, now()).await {
+        Ok(_) if rating == Rating::Again => {
+            Redirect::to(&format!("/admin/review?missed={}", f.card)).into_response()
+        }
         Ok(_) => Redirect::to("/admin/review").into_response(),
         Err(e) => server_error(e),
     }

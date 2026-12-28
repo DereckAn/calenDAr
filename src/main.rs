@@ -1051,6 +1051,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn follow_ups_after_a_miss() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let read = async |path: &str| send(&s, authed(get(path), &c)).await.2;
+        let write = async |path: &str, form: &str| {
+            let (_, headers, body) = send(&s, authed(post_form(path, form), &c)).await;
+            let to = headers
+                .get("location")
+                .map(|l| l.to_str().unwrap().to_string());
+            (to.unwrap_or_default(), body)
+        };
+        write("/admin/study", "name=Rust").await;
+        write("/admin/study/1/cards", "question=Why+Rc&answer=Many+owners").await;
+
+        // Again offers an explanation; the other ratings don't.
+        let (to, _) = write("/admin/review", "card=1&rating=1").await;
+        assert_eq!(to, "/admin/review?missed=1");
+        assert!(read(&to).await.contains("/admin/cards/1/followups"));
+        assert!(!read("/admin/review").await.contains("followups"));
+
+        // No AI key: it says so, and the miss stays.
+        let (_, page) = write("/admin/cards/1/followups", "").await;
+        assert!(page.contains("AI is off") && page.contains("Why Rc"));
+
+        // Follow-ups join the topic, linked to the missed card, then back to
+        // reviewing. A card of another topic can't be the origin.
+        let save = "followup_of=1&source=&keep=on&question=Rc+or+Box&answer=A";
+        let (to, _) = write("/admin/study/1/drafts/save", save).await;
+        assert_eq!(to, "/admin/review");
+        write("/admin/study", "name=Piano").await;
+        write("/admin/study/2/drafts/save", save).await;
+        let from: Vec<Option<i64>> =
+            sqlx::query_scalar("SELECT followup_of FROM cards ORDER BY id")
+                .fetch_all(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(from, [None, Some(1), None]);
+
+        // The day's review lists the miss and its follow-up.
+        let today = chrono::Local::now().date_naive();
+        write(&format!("/admin/history/{today}/review"), "").await;
+        let page = read(&format!("/admin/history/{today}")).await;
+        assert!(
+            page.contains("1 card missed") && page.contains("+ Rc or Box"),
+            "{page}"
+        );
+
+        // Deleting the missed card keeps its follow-up.
+        write("/admin/cards/1/delete", "").await;
+        assert!(read("/admin/study/1").await.contains("Rc or Box"));
+    }
+
+    #[tokio::test]
     async fn plan_tomorrow_from_the_phone() {
         let s = state(true).await;
         let c = login(&s).await;

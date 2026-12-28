@@ -397,6 +397,7 @@ p { color: var(--muted); }
 .block-meta .tag { margin-left: 0.4rem; }
 .notes { list-style: none; margin: 0; padding: 0; }
 .notes li { padding: 0.6rem 0; border-bottom: 1px solid var(--b-row); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notes li small { display: block; margin-top: 0.25rem; font-size: 12px; color: var(--b-muted); }
 .edit.land { margin-top: 1.5rem; }
 .edit-actions form { flex: 1; }
 .board .ghost {
@@ -490,6 +491,11 @@ p { color: var(--muted); }
 .edit.draft h3 small { display: block; margin-top: 0.15rem; font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--b-muted); }
 .edit.draft p { margin: 0; font-size: 13px; }
 
+.missed { margin-top: 1rem; padding: 0.75rem 0.9rem; border: 1px solid var(--amber); background: #1a1405; }
+.missed p { margin: 0; color: var(--b-fg); font-size: 14px; overflow-wrap: anywhere; }
+.missed .ask-label { display: block; margin-bottom: 0.2rem; }
+.missed .suggest { margin-top: 0.75rem; }
+.explanation { margin: 0.75rem 0 0; color: var(--b-fg); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-link { margin: 1rem 0 0; }
 .review-link a { display: block; padding: 0.8rem; text-align: center; letter-spacing: 0.1em; text-transform: uppercase; text-decoration: none; }
 .board .review-link .go { color: var(--b-bg); }

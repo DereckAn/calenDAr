@@ -1,0 +1,9 @@
+<script>
+  // Coming back with the browser's back button: the buttons work again.
+  addEventListener("pageshow", () => {
+    for (const b of document.querySelectorAll("button")) {
+      b.disabled = false;
+      if (b.dataset.label) b.textContent = b.dataset.label;
+    }
+  });
+</script>

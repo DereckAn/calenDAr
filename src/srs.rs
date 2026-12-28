@@ -226,7 +226,11 @@ mod tests {
             source: String::new(),
         };
         let cards = vec![e; n];
-        assert!(study::create_cards(&pool, topic, &cards, T0).await.unwrap());
+        assert!(
+            study::create_cards(&pool, topic, &cards, None, T0)
+                .await
+                .unwrap()
+        );
         pool
     }
 

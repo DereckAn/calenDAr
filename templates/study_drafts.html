@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{%- import "study_parts.html" as parts -%}
 {% block title %}calenDAr · Cards from notes{% endblock %}
 {% block body_class %}board{% endblock %}
 {% block content %}
@@ -8,18 +9,7 @@
   {% if let Some(e) = error %}<p class="suggest-note" role="alert">{{ e }}</p>{% endif %}
 
   {% if !drafts.is_empty() %}
-  <p class="hint">Nothing is saved yet. Tick the cards to keep, change what you like, then save.</p>
-  <form method="post" action="/admin/study/{{ topic.id }}/drafts/save" onsubmit="if (!this.querySelector('[name=keep]:checked')) { alert('Tick the cards to keep first.'); return false; } this.querySelector('.go').disabled = true;">
-    <input type="hidden" name="source" value="{{ source }}">
-    {% for d in drafts %}
-    <fieldset class="edit draft">
-      <label class="check"><input type="checkbox" name="keep"> Keep this card</label>
-      <label>Question <textarea name="question" rows="3" required maxlength="500">{{ d.question }}</textarea></label>
-      <label>Answer <textarea name="answer" rows="5" required maxlength="2000">{{ d.answer }}</textarea></label>
-    </fieldset>
-    {% endfor %}
-    <div class="edit"><button type="submit" class="go">Save ticked cards</button></div>
-  </form>
+  {% call parts::draft_cards(topic.id, source, drafts, None::<i64>) %}{% endcall %}
   {% endif %}
 
   <form class="edit{% if !drafts.is_empty() %} plan-add{% endif %}" method="post" action="/admin/study/{{ topic.id }}/drafts" onsubmit="const b = this.querySelector('button'); b.disabled = true; b.dataset.label = b.textContent; b.textContent = 'Writing…'">
@@ -33,13 +23,5 @@
     <p class="hint">Your notes are sent to the AI service set up for calenDAr.</p>
   </form>
 </main>
-<script>
-  // Coming back with the browser's back button: the buttons work again.
-  addEventListener("pageshow", () => {
-    for (const b of document.querySelectorAll("button")) {
-      b.disabled = false;
-      if (b.dataset.label) b.textContent = b.dataset.label;
-    }
-  });
-</script>
 {% endblock %}
+{% block after %}{% include "study_buttons.html" %}{% endblock %}
