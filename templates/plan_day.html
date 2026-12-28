@@ -31,6 +31,35 @@
   </section>
   {% endif %}
 
+  {% if can_plan %}
+  <form class="suggest" method="post" action="/admin/plan/day/suggest" onsubmit="const b = this.querySelector('button'); b.disabled = true; b.textContent = 'Planning…'">
+    <input type="hidden" name="date" value="{{ date }}">
+    <button type="submit" class="ghost">{% if drafts.is_empty() %}Plan my day{% else %}Plan again{% endif %}</button>
+  </form>
+  {% endif %}
+  {% if let Some(n) = note %}<p class="suggest-note" role="alert">{{ n }}</p>{% endif %}
+
+  {% if !drafts.is_empty() %}
+  <section class="group drafts" id="drafts">
+    <h2>Suggested by Claude</h2>
+    {% for d in drafts %}
+    <form class="edit draft" id="draft-{{ d.id }}" method="post" action="/admin/plan/tasks/{{ d.id }}/time" aria-label="Suggestion for {{ d.title }}">
+      <input type="hidden" name="date" value="{{ date }}">
+      <h3>{{ d.title }}{% if !d.meta.is_empty() %}<small>{{ d.meta }}</small>{% endif %}</h3>
+      <p>{{ d.reason }}</p>
+      <div class="pair">
+        <label>Departs at <input type="time" name="time" value="{{ d.time }}" required></label>
+        <label>Minutes <input type="number" name="duration" value="{{ d.duration }}" min="1" max="1440" inputmode="numeric" required></label>
+      </div>
+      <div class="pick-actions">
+        <button type="submit" class="go">Accept</button>
+        <button type="submit" class="ghost" formaction="/admin/plan/tasks/{{ d.id }}/reject" formnovalidate>Reject</button>
+      </div>
+    </form>
+    {% endfor %}
+  </section>
+  {% endif %}
+
   {% if !all_day.is_empty() %}
   <ul class="all-day-list" aria-label="All day">
     {% for t in all_day %}<li>{{ t }}</li>{% endfor %}
@@ -53,7 +82,7 @@
         <span class="tl-name">{{ p.item.title }}</span><span class="tl-time">{{ p.item.time() }}</span>
       </div>
       {% else %}
-      <a class="tl-item task{% if p.item.done %} done{% endif %}{% if p.item.short() %} short{% endif %}" href="{{ p.href }}" style="{{ p.style }}">
+      <a class="tl-item task{% if p.item.kind == Kind::Draft %} draft{% endif %}{% if p.item.done %} done{% endif %}{% if p.item.short() %} short{% endif %}" href="{{ p.href }}" style="{{ p.style }}">
         <span class="tl-name">{{ p.item.title }}</span><span class="tl-time">{{ p.item.time() }}</span>
       </a>
       {% endif %}

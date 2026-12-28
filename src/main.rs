@@ -3,6 +3,7 @@ mod auth;
 mod calendar;
 mod claude;
 mod plan_admin;
+mod planner;
 mod review;
 mod review_admin;
 mod routine;
@@ -33,7 +34,8 @@ struct AppState {
     day: DayRange,
     /// None when ADMIN_PIN is empty: admin pages are off.
     admin: Option<Arc<auth::Admin>>,
-    /// None when ANTHROPIC_API_KEY is empty: reviews show stats only.
+    /// None when ANTHROPIC_API_KEY is empty: no AI planning, and reviews show
+    /// stats only.
     ai: Option<Arc<claude::Claude>>,
     /// When the end-of-day review is written and shown on the TV.
     review_at: chrono::NaiveTime,
@@ -85,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .map(Arc::new);
     if ai.is_none() {
-        println!("ANTHROPIC_API_KEY is empty: the day review shows stats only");
+        println!("ANTHROPIC_API_KEY is empty: no AI planning, and the day review shows stats only");
     }
     review::spawn(pool.clone(), ai.clone(), review_at);
 
@@ -929,6 +931,86 @@ mod tests {
                 .0,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn accept_or_reject_suggestions() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let today = chrono::Local::now().date_naive();
+        let tomorrow = today + chrono::Days::new(1);
+        let url = format!("/admin/plan/day?date={tomorrow}");
+        let form = format!("date={tomorrow}");
+        let send_form =
+            async |path: &str, body: &str| send(&s, authed(post_form(path, body), &c)).await;
+        assert_eq!(
+            send(&s, post_form("/admin/plan/day/suggest", &form))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // No API key: the day view says so.
+        let (status, _, page) = send_form("/admin/plan/day/suggest", &form).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(page.contains("Set ANTHROPIC_API_KEY") && page.contains("Plan my day"));
+
+        // Past days can't be planned.
+        let yesterday = today - chrono::Days::new(1);
+        let past = format!("date={yesterday}");
+        assert_eq!(
+            send_form("/admin/plan/day/suggest", &past).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let page = send(
+            &s,
+            authed(get(&format!("/admin/plan/day?date={yesterday}")), &c),
+        )
+        .await
+        .2;
+        assert!(!page.contains("Plan my day"));
+
+        // Two suggestions, as the planner stores them.
+        for (id, title, hour) in [(1, "Essay", 10), (2, "Taxes", 11)] {
+            let add = format!("{form}&title={title}");
+            send_form("/admin/plan/day/tasks", &add).await;
+            let start = calendar::local_to_utc(tomorrow.and_hms_opt(hour, 0, 0).unwrap());
+            sqlx::query("INSERT INTO plan_drafts VALUES (?, ?, ?, 45, 'Quiet <hour>')")
+                .bind(id)
+                .bind(tomorrow.to_string())
+                .bind(start.timestamp())
+                .execute(&s.pool)
+                .await
+                .unwrap();
+        }
+        let page = send(&s, authed(get(&url), &c)).await.2;
+        assert!(page.contains(r#"id="draft-1""#) && page.contains(r##"href="#draft-2""##));
+        assert!(page.contains("10:00–10:45") && !page.contains("<hour>"));
+        let start = async |id| {
+            tasks::get(&s.pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .scheduled_start
+        };
+        assert_eq!(start(1).await, None, "a draft sets nothing");
+
+        // Accept one with an edited time, reject the other.
+        let accept = format!("{form}&time=12:30&duration=60");
+        let (status, headers, _) = send_form("/admin/plan/tasks/1/time", &accept).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], url.as_str());
+        let reject = format!("{form}&time=11:00&duration=45");
+        let (status, _, _) = send_form("/admin/plan/tasks/2/reject", &reject).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(start(1).await.is_some() && start(2).await.is_none());
+        let page = send(&s, authed(get(&url), &c)).await.2;
+        assert!(page.contains("12:30–13:30") && !page.contains("Suggested by Claude"));
+
+        // Taking the time off later doesn't bring the suggestion back.
+        send_form("/admin/plan/tasks/1/time", &format!("{form}&clear=1")).await;
+        let page = send(&s, authed(get(&url), &c)).await.2;
+        assert!(!page.contains("Suggested by Claude"));
     }
 
     #[tokio::test]
