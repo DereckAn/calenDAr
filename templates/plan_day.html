@@ -31,12 +31,7 @@
   </section>
   {% endif %}
 
-  {% if can_plan %}
-  <form class="suggest" method="post" action="/admin/plan/day/suggest" onsubmit="const b = this.querySelector('button'); b.disabled = true; b.textContent = 'Planning…'">
-    <input type="hidden" name="date" value="{{ date }}">
-    <button type="submit" class="ghost">{% if drafts.is_empty() %}Plan my day{% else %}Plan again{% endif %}</button>
-  </form>
-  {% endif %}
+  {% if can_plan %}{% call parts::plan_button("day", date, drafts.is_empty()) %}{% endcall %}{% endif %}
   {% if let Some(n) = note %}<p class="suggest-note" role="alert">{{ n }}</p>{% endif %}
 
   {% if !drafts.is_empty() %}

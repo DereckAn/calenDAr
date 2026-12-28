@@ -1,6 +1,8 @@
 //! "Plan my day" (#58): the AI suggests a time for each of the day's tasks,
 //! the server checks every suggestion, and the good ones wait as drafts
-//! until I accept, edit or reject them on the day view.
+//! until I accept, edit or reject them on the day view. "Plan my week" and
+//! "Plan my month" (#59) do the same with days for the week's tasks and weeks
+//! for the month's goals.
 
 use chrono::{Days, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::Deserialize;
@@ -10,8 +12,9 @@ use sqlx::SqlitePool;
 use crate::{
     ai::Ai,
     calendar::{self, local_midnight, local_to_utc},
+    plan_admin::weeks_of_month,
     routine,
-    tasks::{self, Task},
+    tasks::{self, Task, week_start},
     tv::DayRange,
 };
 
@@ -369,13 +372,351 @@ pub async fn drafts(
         .collect())
 }
 
-/// Drops a task's draft: rejected, or the task got its time.
+/// Drops a task's drafts: rejected, or the task got its time or moved.
 pub async fn drop_draft(pool: &SqlitePool, task_id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM plan_drafts WHERE task_id = ?")
+    for table in ["plan_drafts", "move_drafts"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE task_id = ?"
+        )))
         .bind(task_id)
         .execute(pool)
         .await?;
+    }
     Ok(())
+}
+
+// ---------- plan my week / month (#59) ----------
+
+/// Spreading a week's tasks over its days, or a month's goals over its weeks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spread {
+    /// The week's Monday.
+    Week(NaiveDate),
+    /// The month's first day.
+    Month(NaiveDate),
+}
+
+/// A checked suggestion to move a task to a day or a week.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct MoveDraft {
+    pub task_id: i64,
+    /// The day, or the week's Monday.
+    pub date: NaiveDate,
+    pub reason: String,
+}
+
+/// A day or week a task can go to.
+#[derive(Debug, Clone, PartialEq)]
+struct Slot {
+    date: NaiveDate,
+    /// Minutes not taken yet.
+    free_min: i64,
+    /// Tasks already there.
+    planned: Vec<String>,
+}
+
+impl Spread {
+    /// The days or weeks (Mondays) that aren't over yet.
+    pub fn slots(self, today: NaiveDate) -> Vec<NaiveDate> {
+        match self {
+            Spread::Week(monday) => (0..7)
+                .map(|i| monday + Days::new(i))
+                .filter(|d| *d >= today)
+                .collect(),
+            Spread::Month(first) => weeks_of_month(first)
+                .into_iter()
+                .filter(|m| *m + Days::new(6) >= today)
+                .collect(),
+        }
+    }
+
+    /// Its open tasks with no day or week yet. The current week and month
+    /// also carry what earlier ones left.
+    pub async fn waiting(self, pool: &SqlitePool, today: NaiveDate) -> sqlx::Result<Vec<Task>> {
+        match self {
+            Spread::Week(monday) => {
+                tasks::unplaced(pool, "week", monday, monday == week_start(today)).await
+            }
+            Spread::Month(first) => {
+                let current = Some(first) == tasks::horizon_date("month", today);
+                tasks::unplaced(pool, "month", first, current).await
+            }
+        }
+    }
+
+    /// The horizon a task gets when it moves to one of the slots.
+    fn target(self) -> &'static str {
+        match self {
+            Spread::Week(_) => "today",
+            Spread::Month(_) => "week",
+        }
+    }
+}
+
+fn estimate(t: &Task) -> i64 {
+    t.duration_min.unwrap_or(DEFAULT_MIN)
+}
+
+/// What's left of a day after its fixed items and its tasks without a time,
+/// not counting the tasks in `skip`.
+fn day_slot(day: &Day, skip: &[i64]) -> Slot {
+    let mut free = (day.to - day.from).max(0);
+    let mut until = day.from;
+    // By start time; overlapping items count once.
+    for f in &day.fixed {
+        let (start, end) = (f.start.max(until), f.end.min(day.to));
+        if end > start {
+            free -= end - start;
+            until = end;
+        }
+    }
+    let loose: Vec<&Task> = day.tasks.iter().filter(|t| !skip.contains(&t.id)).collect();
+    let scheduled = day.fixed.iter().filter(|f| f.kind == "scheduled task");
+    Slot {
+        date: day.date,
+        free_min: (free / 60 - loose.iter().map(|t| estimate(t)).sum::<i64>()).max(0),
+        planned: scheduled
+            .map(|f| f.title.clone())
+            .chain(loose.iter().map(|t| t.title.clone()))
+            .collect(),
+    }
+}
+
+async fn gather_slots(
+    pool: &SqlitePool,
+    range: DayRange,
+    spread: Spread,
+    tasks: &[Task],
+    today: NaiveDate,
+    now: i64,
+) -> sqlx::Result<Vec<Slot>> {
+    let mut skip: Vec<i64> = tasks.iter().map(|t| t.id).collect();
+    let mut slots = Vec::new();
+    for date in spread.slots(today) {
+        let Spread::Month(_) = spread else {
+            let day = gather(pool, range, date, today, now).await?;
+            slots.push(day_slot(&day, &skip));
+            continue;
+        };
+        // The week's own tasks count once, also when they're due on a day.
+        let mut own = tasks::in_weeks(pool, date, date).await?;
+        own.retain(|t| t.status != "done");
+        skip.extend(own.iter().map(|t| t.id));
+        let mut week = Slot {
+            date,
+            free_min: 0,
+            planned: own.iter().map(|t| t.title.clone()).collect(),
+        };
+        for d in Spread::Week(date).slots(today) {
+            let day = day_slot(&gather(pool, range, d, today, now).await?, &skip);
+            week.free_min += day.free_min;
+            week.planned.extend(day.planned);
+        }
+        week.free_min = (week.free_min - own.iter().map(estimate).sum::<i64>()).max(0);
+        slots.push(week);
+    }
+    Ok(slots)
+}
+
+const SPREAD_SYSTEM: &str = "You plan one person's week or month. You get their open tasks and the slots \
+they can go to: the days of a week, or the weeks of a month. Give each task one slot. \
+Rules: use only the slots given, by their date, and suggest each task at most once, by its id; \
+the estimates of the tasks you put in a slot must fit in its \"free_min\" (count 30 minutes for a task \
+with no estimate, more if it is clearly bigger); a task with a deadline goes on or before it, with some room to spare. \
+Overdue tasks and near deadlines come first. Spread the work evenly and leave slack instead of filling a slot; \
+keep tasks of one project close together when that helps. \
+If something doesn't fit, leave it out. The reason is one short, plain sentence (at most 15 words) on why this slot, \
+without quoting minutes.";
+
+fn spread_schema(slots: &[Slot]) -> Value {
+    let dates: Vec<String> = slots.iter().map(|s| s.date.to_string()).collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["suggestions"],
+        "properties": {
+            "suggestions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["task_id", "slot", "reason"],
+                    "properties": {
+                        "task_id": { "type": "integer" },
+                        "slot": { "type": "string", "enum": dates },
+                        "reason": { "type": "string" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn spread_prompt(spread: Spread, slots: &[Slot], tasks: &[Task], today: NaiveDate) -> String {
+    let slot_is = match spread {
+        Spread::Week(_) => "one day",
+        Spread::Month(_) => "one week, by its Monday",
+    };
+    json!({
+        "today": today.format("%A %Y-%m-%d").to_string(),
+        "a_slot_is": slot_is,
+        "slots": slots.iter().map(|s| json!({
+            "slot": s.date.to_string(),
+            "weekday": s.date.format("%A").to_string(),
+            "free_min": s.free_min,
+            "already_planned": s.planned,
+        })).collect::<Vec<_>>(),
+        "tasks": tasks.iter().map(|t| json!({
+            "id": t.id,
+            "title": t.title,
+            "project": t.project,
+            "estimate_min": t.duration_min,
+            "deadline": t.due_date,
+            "overdue": t.is_overdue(today),
+        })).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+#[derive(Deserialize)]
+struct SpreadAnswer {
+    suggestions: Vec<SpreadSuggestion>,
+}
+
+#[derive(Deserialize)]
+struct SpreadSuggestion {
+    task_id: i64,
+    slot: String,
+    reason: String,
+}
+
+/// Keeps the suggestions that hold up: a task that was asked about (once), a
+/// slot that was offered and still has room for it, and not after its deadline
+/// when an earlier slot would make it. By date.
+fn check_spread(slots: &[Slot], tasks: &[Task], answer: Value) -> Result<Vec<MoveDraft>, String> {
+    let answer: SpreadAnswer =
+        serde_json::from_value(answer).map_err(|e| format!("answer has the wrong shape: {e}"))?;
+    let mut free: Vec<i64> = slots.iter().map(|s| s.free_min).collect();
+    let mut kept: Vec<MoveDraft> = Vec::new();
+    for s in answer.suggestions {
+        let Some(t) = tasks.iter().find(|t| t.id == s.task_id) else {
+            continue;
+        };
+        let Some(i) = slots.iter().position(|o| o.date.to_string() == s.slot) else {
+            continue;
+        };
+        let due: Option<NaiveDate> = t.due_date.as_deref().and_then(|d| d.parse().ok());
+        let late = due.is_some_and(|due| slots[i].date > due && slots[0].date <= due);
+        if late || estimate(t) > free[i] || kept.iter().any(|d| d.task_id == t.id) {
+            continue;
+        }
+        free[i] -= estimate(t);
+        kept.push(MoveDraft {
+            task_id: t.id,
+            date: slots[i].date,
+            reason: s.reason.trim().chars().take(REASON_MAX).collect(),
+        });
+    }
+    kept.sort_by_key(|d| d.date);
+    Ok(kept)
+}
+
+/// Asks the AI to spread a week's or month's waiting tasks and stores the
+/// suggestions that pass `check_spread`, replacing those tasks' drafts. On an
+/// error the old drafts stay.
+pub async fn plan_spread(
+    pool: &SqlitePool,
+    ai: Option<&Ai>,
+    range: DayRange,
+    spread: Spread,
+    today: NaiveDate,
+    now: i64,
+) -> Result<(), PlanError> {
+    let ai = ai.ok_or(PlanError::NoKey)?;
+    let tasks = spread.waiting(pool, today).await?;
+    if tasks.is_empty() {
+        return Err(PlanError::Nothing(match spread {
+            Spread::Week(_) => "No tasks are waiting for a day.",
+            Spread::Month(_) => "No goals are waiting for a week.",
+        }));
+    }
+    let slots = gather_slots(pool, range, spread, &tasks, today, now).await?;
+    if slots.iter().all(|s| s.free_min == 0) {
+        return Err(PlanError::Nothing("There is no free time left."));
+    }
+    let answer = ai
+        .json(
+            SPREAD_SYSTEM,
+            &spread_prompt(spread, &slots, &tasks, today),
+            spread_schema(&slots),
+        )
+        .await
+        .map_err(PlanError::Ai)?;
+    let found = check_spread(&slots, &tasks, answer).map_err(PlanError::Ai)?;
+    if found.is_empty() {
+        return Err(PlanError::Nothing(
+            "The AI found no place that fits these tasks.",
+        ));
+    }
+    store_moves(pool, spread, &tasks, &found).await?;
+    Ok(())
+}
+
+async fn store_moves(
+    pool: &SqlitePool,
+    spread: Spread,
+    tasks: &[Task],
+    found: &[MoveDraft],
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    for t in tasks {
+        sqlx::query("DELETE FROM move_drafts WHERE task_id = ?")
+            .bind(t.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for d in found {
+        sqlx::query("INSERT INTO move_drafts (task_id, horizon, date, reason) VALUES (?, ?, ?, ?)")
+            .bind(d.task_id)
+            .bind(spread.target())
+            .bind(d.date.to_string())
+            .bind(&d.reason)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
+/// The drafts for `waiting` (see `Spread::waiting`), by date. Leaves out days
+/// and weeks that are over.
+pub async fn move_drafts(
+    pool: &SqlitePool,
+    spread: Spread,
+    waiting: &[Task],
+    today: NaiveDate,
+) -> sqlx::Result<Vec<(MoveDraft, Task)>> {
+    let slots = spread.slots(today);
+    let found: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT task_id, date, reason FROM move_drafts WHERE horizon = ? ORDER BY date, task_id",
+    )
+    .bind(spread.target())
+    .fetch_all(pool)
+    .await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|(task_id, date, reason)| {
+            let date = date.parse().ok().filter(|d| slots.contains(d))?;
+            let t = waiting.iter().find(|t| t.id == task_id)?.clone();
+            Some((
+                MoveDraft {
+                    task_id,
+                    date,
+                    reason,
+                },
+                t,
+            ))
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -579,5 +920,154 @@ mod tests {
         assert!(ids(date()).await.is_empty());
         store(&pool, tomorrow, date(), &[]).await.unwrap();
         assert!(ids(tomorrow).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spread_drops_bad_suggestions() {
+        let pool = pool().await;
+        let monday = week_start(date()); // 2026-03-09
+        for (title, min, due) in [
+            ("a", Some(60), None),
+            ("b", Some(90), Some("2026-03-11")),
+            ("c", None, Some("2026-03-01")),
+        ] {
+            let id = tasks::create(&pool, title, "week", monday, 0)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE tasks SET duration_min = ?, due_date = ? WHERE id = ?")
+                .bind(min)
+                .bind(due)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let all = Spread::Week(monday).waiting(&pool, date()).await.unwrap();
+        assert_eq!(all.len(), 3);
+        // Tuesday to Sunday, 100 free minutes a day.
+        let slots: Vec<Slot> = Spread::Week(monday)
+            .slots(date())
+            .into_iter()
+            .map(|date| Slot {
+                date,
+                free_min: 100,
+                planned: vec![],
+            })
+            .collect();
+        assert_eq!(slots.len(), 6);
+        let s = |id: i64, slot: &str| json!({ "task_id": id, "slot": slot, "reason": " why " });
+        let kept = |v: Vec<Value>| -> Vec<(i64, String)> {
+            check_spread(&slots, &all, json!({ "suggestions": v }))
+                .unwrap()
+                .into_iter()
+                .map(|d| (d.task_id, d.date.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            kept(vec![
+                s(1, "2026-03-15"),
+                s(2, "2026-03-11"),
+                s(3, "2026-03-10")
+            ]),
+            [
+                (3, "2026-03-10".to_string()), // overdue: any day is late
+                (2, "2026-03-11".to_string()), // on its deadline
+                (1, "2026-03-15".to_string()),
+            ]
+        );
+        for (why, bad) in [
+            ("unknown task", s(9, "2026-03-10")),
+            ("a day that's over", s(1, "2026-03-09")),
+            ("next week", s(1, "2026-03-16")),
+            ("not a date", s(1, "Tuesday")),
+            ("after its deadline", s(2, "2026-03-12")),
+        ] {
+            assert!(kept(vec![bad]).is_empty(), "{why}");
+        }
+        // The first one takes the room; a task gets one day.
+        assert_eq!(kept(vec![s(1, "2026-03-10"), s(2, "2026-03-10")]).len(), 1);
+        assert_eq!(kept(vec![s(1, "2026-03-10"), s(1, "2026-03-11")]).len(), 1);
+        assert_eq!(kept(vec![s(1, "2026-03-10"), s(3, "2026-03-10")]).len(), 2);
+        assert!(check_spread(&slots, &all, json!({})).is_err());
+
+        // Stored drafts show until their day is over or the task moved.
+        let found = check_spread(
+            &slots,
+            &all,
+            json!({ "suggestions": [s(1, "2026-03-10"), s(2, "2026-03-11")] }),
+        )
+        .unwrap();
+        let spread = Spread::Week(monday);
+        store_moves(&pool, spread, &all, &found).await.unwrap();
+        let ids = async |today| -> Vec<i64> {
+            let waiting = spread.waiting(&pool, today).await.unwrap();
+            let found = move_drafts(&pool, spread, &waiting, today).await.unwrap();
+            found.iter().map(|(d, _)| d.task_id).collect()
+        };
+        assert_eq!(ids(date()).await, [1, 2]);
+        assert_eq!(ids(date() + Days::new(1)).await, [2]);
+        tasks::move_to(&pool, 2, tasks::Target::Day(date()))
+            .await
+            .unwrap();
+        assert_eq!(ids(date()).await, [1]);
+        drop_draft(&pool, 1).await.unwrap();
+        assert!(ids(date()).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn slots_know_how_full_they_are() {
+        let pool = pool().await;
+        let monday = week_start(date());
+        let wednesday = date() + Days::new(1);
+        // Every day: 09:00-10:00. Wednesday also has a task over half of it,
+        // to 10:30, and an hour of tasks without a time.
+        let e = routine::Edit {
+            name: "Gym".into(),
+            color: "#ffb000".into(),
+            weekdays: routine::DAYS.join(","),
+            start_time: "09:00".into(),
+            duration_min: 60,
+            project_id: None,
+            active: true,
+        };
+        routine::create(&pool, &e, 0).await.unwrap();
+        let half_past = at_minute(wednesday, 9 * 60 + 30);
+        tasks::create_on(&pool, "call", wednesday, Some(half_past), Some(60), 0)
+            .await
+            .unwrap();
+        tasks::create_on(&pool, "loose", wednesday, None, Some(60), 0)
+            .await
+            .unwrap();
+        // The task being planned is due that day: not counted twice.
+        let id = tasks::create(&pool, "week task", "week", monday, 0)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET due_date = ?, duration_min = 45 WHERE id = ?")
+            .bind(wednesday.to_string())
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let range = DayRange::parse("08:00", "18:00").unwrap();
+        let now = at(12, 55); // Tuesday; plans from 13:00
+        let week = Spread::Week(monday);
+        let waiting = week.waiting(&pool, date()).await.unwrap();
+        let slots = gather_slots(&pool, range, week, &waiting, date(), now)
+            .await
+            .unwrap();
+        let free: Vec<i64> = slots.iter().map(|s| s.free_min).collect();
+        assert_eq!(free, [300, 450, 540, 540, 540, 540]);
+        assert_eq!(slots[1].planned, ["call", "loose"]);
+
+        // Month: this week's days that are left, less its own task, once.
+        let month = Spread::Month("2026-03-01".parse().unwrap());
+        let slots = gather_slots(&pool, range, month, &[], date(), now)
+            .await
+            .unwrap();
+        assert_eq!(slots[0].date, monday, "earlier weeks are over");
+        assert_eq!(slots[0].free_min, 300 + 450 + 4 * 540 - 45);
+        assert_eq!(slots[1].free_min, 7 * 540);
+        assert_eq!(slots.len(), 4);
     }
 }

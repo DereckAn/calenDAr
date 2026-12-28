@@ -19,3 +19,34 @@
   <noscript><button type="submit" class="ghost">Move</button></noscript>
 </form>
 {% endmacro %}
+
+{#- "Plan my day / week / month": asks the AI, which takes a few seconds. -#}
+{% macro plan_button(what, date, first) %}
+<form class="suggest" method="post" action="/admin/plan/{{ what }}/suggest" onsubmit="const b = this.querySelector('button'); b.disabled = true; b.textContent = 'Planning…'">
+  <input type="hidden" name="date" value="{{ date }}">
+  <button type="submit" class="ghost">{% if first %}Plan my {{ what }}{% else %}Plan again{% endif %}</button>
+</form>
+{% endmacro %}
+
+{#- Suggested days or weeks (#59), one card each. -#}
+{% macro move_cards(title, drafts, options, back) %}
+<section class="group drafts" id="drafts">
+  <h2>{{ title }}</h2>
+  <div class="draft-grid">
+  {% for d in drafts %}
+  <form class="edit draft" id="draft-{{ d.id }}" method="post" action="/admin/plan/tasks/{{ d.id }}/move" aria-label="Suggestion for {{ d.title }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <h3>{{ d.title }}{% if !d.meta.is_empty() %}<small>{{ d.meta }}</small>{% endif %}</h3>
+    <p>{{ d.reason }}</p>
+    <label>Move to <select name="to">
+      {% for o in options %}<option value="{{ o.value }}"{% if o.value == d.to %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+    </select></label>
+    <div class="pick-actions">
+      <button type="submit" class="go">Accept</button>
+      <button type="submit" class="ghost" formaction="/admin/plan/tasks/{{ d.id }}/reject">Reject</button>
+    </div>
+  </form>
+  {% endfor %}
+  </div>
+</section>
+{% endmacro %}

@@ -13,6 +13,10 @@
   </nav>
   {% if let Some(href) = this_week %}<p class="day-today"><a class="link" href="{{ href }}">Back to this week</a></p>{% endif %}
 
+  {% if can_plan %}{% call parts::plan_button("week", date, drafts.is_empty()) %}{% endcall %}{% endif %}
+  {% if let Some(n) = note %}<p class="suggest-note" role="alert">{{ n }}</p>{% endif %}
+  {% if !drafts.is_empty() %}{% call parts::move_cards("Suggested days", drafts, options, back) %}{% endcall %}{% endif %}
+
   <section class="group">
     <h2>This week, no day yet</h2>
     {% if unplaced.is_empty() %}
@@ -41,9 +45,9 @@
       {% else %}
       <ul>
         {% for c in d.chips %}
-        <li class="chip{% if c.done %} done{% endif %}">
+        <li class="chip{% if c.done %} done{% endif %}{% if c.draft %} draft{% endif %}">
           <a href="{{ c.href }}"><span class="chip-time">{{ c.time }}</span><span class="chip-title">{{ c.title }}</span></a>
-          {% if !c.done %}{% call parts::move_menu(c.id, c.title, options, back) %}{% endcall %}{% endif %}
+          {% if !c.done && !c.draft %}{% call parts::move_menu(c.id, c.title, options, back) %}{% endcall %}{% endif %}
         </li>
         {% endfor %}
       </ul>
