@@ -21,6 +21,17 @@ pub struct Stats {
     pub date: String,
     pub blocks: Vec<BlockStat>,
     pub tasks: Vec<TaskStat>,
+    /// Study cards rated Again (#73). Missing in reviews from before.
+    #[serde(default)]
+    pub missed: Vec<MissedCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MissedCard {
+    pub topic: String,
+    pub question: String,
+    /// The questions I saved that day to understand it.
+    pub follow_ups: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,6 +242,11 @@ impl Review {
             let done = s.tasks.iter().filter(|t| t.done).count();
             parts.push(format!("{done} of {} tasks landed", s.tasks.len()));
         }
+        match s.missed.len() {
+            0 => {}
+            1 => parts.push("1 card missed".into()),
+            n => parts.push(format!("{n} cards missed")),
+        }
         if parts.is_empty() {
             "Nothing planned or logged".into()
         } else {
@@ -309,10 +325,42 @@ pub async fn build(pool: &SqlitePool, date: NaiveDate, now: i64) -> sqlx::Result
                 .collect(),
         })
         .collect();
+    let missed: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT c.id, t.name, c.question FROM cards c JOIN topics t ON t.id = c.topic_id
+         WHERE EXISTS (SELECT 1 FROM review_log l
+                       WHERE l.card_id = c.id AND l.rating = 1
+                         AND l.reviewed_at >= ? AND l.reviewed_at < ?)
+         ORDER BY t.name COLLATE NOCASE, c.id",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await?;
+    let follow_ups: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT followup_of, question FROM cards
+         WHERE followup_of IS NOT NULL AND created_at >= ? AND created_at < ? ORDER BY id",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await?;
+    let missed = missed
+        .into_iter()
+        .map(|(id, topic, question)| MissedCard {
+            topic,
+            question,
+            follow_ups: follow_ups
+                .iter()
+                .filter(|f| f.0 == id)
+                .map(|f| f.1.clone())
+                .collect(),
+        })
+        .collect();
     Ok(Stats {
         date: date_s,
         blocks,
         tasks,
+        missed,
     })
 }
 
@@ -324,7 +372,9 @@ For every item write one short line (at most 12 words, it has to fit one row on 
 if nothing was logged or it was skipped, say so. Use each item's id. \
 Then a verdict of 2 to 4 sentences: did today move them forward or was time wasted, \
 and one concrete thing to change tomorrow. Games and rest are fine in their planned time; \
-call them out only when they ran over or pushed other blocks out.";
+call them out only when they ran over or pushed other blocks out. \
+\"missed_cards\" are study questions they got wrong today, with the new questions they saved to understand them; \
+they get no line, but name the topic in the verdict when it matters.";
 
 fn schema() -> serde_json::Value {
     json!({
@@ -375,7 +425,7 @@ fn prompt(stats: &Stats) -> String {
         })
     });
     let items: Vec<_> = blocks.chain(tasks).collect();
-    json!({ "date": stats.date, "items": items }).to_string()
+    json!({ "date": stats.date, "items": items, "missed_cards": stats.missed }).to_string()
 }
 
 /// The AI's lines for the known ids only, and a verdict that isn't empty.
@@ -399,7 +449,7 @@ async fn write(ai: Option<&Ai>, stats: &Stats) -> Written {
     let Some(ai) = ai else {
         return Written::Note(no_key());
     };
-    if stats.blocks.is_empty() && stats.tasks.is_empty() {
+    if stats.blocks.is_empty() && stats.tasks.is_empty() && stats.missed.is_empty() {
         return Written::Note("Nothing planned or logged today.".into());
     }
     match ai.json(SYSTEM, &prompt(stats), schema()).await {
@@ -533,6 +583,7 @@ mod tests {
                 done: true,
                 notes: vec![],
             }],
+            missed: vec![],
         }
     }
 

@@ -36,6 +36,17 @@
 
   {% call group("Routine", r.blocks()) %}{% endcall %}
   {% call group("Tasks", r.tasks()) %}{% endcall %}
+  {% if !r.stats.missed.is_empty() %}
+  <section class="group">
+    <h2>Missed cards</h2>
+    <ul class="notes">
+      {% for m in r.stats.missed %}
+      <li>{{ m.question }}<small>{{ m.topic }}</small>
+        {%- for f in m.follow_ups %}<small>+ {{ f }}</small>{% endfor %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
   {% else %}
   <p class="empty-board">No review for this day yet.</p>
   {% endif %}

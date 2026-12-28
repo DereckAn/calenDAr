@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{%- import "study_parts.html" as parts -%}
+{% block title %}calenDAr · Missed card{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin/review">← Review</a><span>{{ topic.name }}</span></div>
+  <h1 class="edit-title review-question">{{ card.question }}</h1>
+  <div class="review-answer"><p>{{ card.answer }}</p></div>
+  <p class="hint"><a href="/admin/cards/{{ card.id }}">Edit card</a></p>
+  {% match result %}
+  {% when Ok(f) %}
+  {% if !f.explanation.is_empty() %}
+  <section class="group">
+    <h2>Explained</h2>
+    <p class="explanation">{{ f.explanation }}</p>
+  </section>
+  {% endif %}
+  {% if !f.drafts.is_empty() %}
+  <section class="group">
+    <h2>More questions on it</h2>
+    {% call parts::draft_cards(topic.id, card.source, f.drafts, Some(card.id)) %}{% endcall %}
+  </section>
+  {% endif %}
+  {% when Err(e) %}
+  <p class="suggest-note" role="alert">{{ e }}</p>
+  <p class="hint">Your rating is saved: the card comes back soon either way.</p>
+  {% call parts::explain_button(card.id, "Try again") %}{% endcall %}
+  {% endmatch %}
+</main>
+{% endblock %}
+{% block after %}{% include "study_buttons.html" %}{% endblock %}

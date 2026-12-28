@@ -1,9 +1,16 @@
 {% extends "base.html" %}
+{%- import "study_parts.html" as parts -%}
 {% block title %}calenDAr · Review{% endblock %}
 {% block body_class %}board{% endblock %}
 {% block content %}
 <main class="board-main">
   <div class="bar"><a href="/admin/study">← Study</a><span>{% if let Some(s) = shown %}{{ s.topic }}{% else %}Review{% endif %}</span></div>
+  {% if let Some(m) = missed %}
+  <section class="missed" aria-label="Missed card">
+    <p><span class="ask-label">Missed</span> {{ m.question }}</p>
+    {% call parts::explain_button(m.id, "Explain + more questions") %}{% endcall %}
+  </section>
+  {% endif %}
   {% if let Some(s) = shown %}
   <h1 class="edit-title review-question">{{ s.card.question }}</h1>
   <details class="review-answer"{% if s.revealed %} open{% endif %}>
@@ -30,7 +37,8 @@
   (() => {
     const card = "{% if let Some(s) = shown %}{{ s.card.id }}{% endif %}";
     async function check() {
-      if (document.hidden) return;
+      // A reload would cancel an explanation being written.
+      if (document.hidden || document.querySelector("button:disabled")) return;
       try {
         const res = await fetch("/tv/study", { cache: "no-store" });
         if (res.ok && (await res.text()) !== card) location.reload();
@@ -42,3 +50,4 @@
   })();
 </script>
 {% endblock %}
+{% block after %}{% include "study_buttons.html" %}{% endblock %}

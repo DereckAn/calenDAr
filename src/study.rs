@@ -100,25 +100,30 @@ pub async fn card(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Card>> {
         .await
 }
 
-/// Adds new cards, due now: all of them or none. False when there is no such
+/// Adds new cards, due now: all of them or none. `followup_of` is the missed
+/// card of the same topic they came from (#73). False when there is no such
 /// topic.
 pub async fn create_cards(
     pool: &SqlitePool,
     topic_id: i64,
     cards: &[CardEdit],
+    followup_of: Option<i64>,
     now: i64,
 ) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     for e in cards {
         let r = sqlx::query(
-            "INSERT INTO cards (topic_id, question, answer, source, due, created_at)
-             SELECT id, ?, ?, ?, ?, ? FROM topics WHERE id = ?",
+            "INSERT INTO cards (topic_id, question, answer, source, due, created_at, followup_of)
+             SELECT id, ?, ?, ?, ?, ?, (SELECT c.id FROM cards c
+                                        WHERE c.id = ? AND c.topic_id = topics.id)
+             FROM topics WHERE id = ?",
         )
         .bind(&e.question)
         .bind(&e.answer)
         .bind(&e.source)
         .bind(now)
         .bind(now)
+        .bind(followup_of)
         .bind(topic_id)
         .execute(&mut *tx)
         .await?;
