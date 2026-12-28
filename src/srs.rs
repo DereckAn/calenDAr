@@ -1,0 +1,231 @@
+//! Spaced repetition (#27): which cards to ask now, and when a rated card
+//! comes back. The dates come from FSRS (`rs_fsrs`) with its default
+//! settings: a card returns when I'd remember it about 90% of the time.
+
+use chrono::{DateTime, Utc};
+use rs_fsrs::{FSRS, Rating, State};
+use sqlx::SqlitePool;
+
+use crate::study::Card;
+
+/// The cards to ask at `now`: the ones due for review, longest overdue first,
+/// then new cards, oldest first. New cards stop at `new_per_day`, counting the
+/// ones first rated since `midnight`. Paused topics are left out.
+pub async fn queue(
+    pool: &SqlitePool,
+    now: i64,
+    midnight: i64,
+    new_per_day: u32,
+) -> sqlx::Result<Vec<Card>> {
+    const SELECT: &str = "SELECT c.id, c.topic_id, c.question, c.answer, c.source
+        FROM cards c JOIN topics t ON t.id = c.topic_id AND t.active = 1";
+    let mut cards: Vec<Card> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE c.state != 0 AND c.due <= ? ORDER BY c.due, c.id"
+    )))
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    let started: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT card_id FROM review_log
+         GROUP BY card_id HAVING min(reviewed_at) >= ?)",
+    )
+    .bind(midnight)
+    .fetch_one(pool)
+    .await?;
+    let new: Vec<Card> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE c.state = 0 ORDER BY c.id LIMIT ?"
+    )))
+    // A negative LIMIT means no limit in SQLite.
+    .bind((i64::from(new_per_day) - started).max(0))
+    .fetch_all(pool)
+    .await?;
+    cards.extend(new);
+    Ok(cards)
+}
+
+#[derive(sqlx::FromRow)]
+struct Schedule {
+    due: i64,
+    state: i64,
+    stability: f64,
+    difficulty: f64,
+    scheduled_days: i64,
+    reps: i32,
+    lapses: i32,
+    last_review: Option<i64>,
+}
+
+fn utc(t: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(t, 0).unwrap_or_default()
+}
+
+/// Records how well I remembered a card and sets when it comes back. Returns
+/// the new due time, None when there is no such card.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the rating buttons come with #29")
+)]
+pub async fn rate(
+    pool: &SqlitePool,
+    card_id: i64,
+    rating: Rating,
+    now: i64,
+) -> sqlx::Result<Option<i64>> {
+    let mut tx = pool.begin().await?;
+    let Some(s): Option<Schedule> = sqlx::query_as(
+        "SELECT due, state, stability, difficulty, scheduled_days, reps, lapses, last_review
+         FROM cards WHERE id = ?",
+    )
+    .bind(card_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let card = rs_fsrs::Card {
+        due: utc(s.due),
+        stability: s.stability,
+        difficulty: s.difficulty,
+        elapsed_days: 0, // set by the scheduler from last_review
+        scheduled_days: s.scheduled_days,
+        reps: s.reps,
+        lapses: s.lapses,
+        state: match s.state {
+            1 => State::Learning,
+            2 => State::Review,
+            3 => State::Relearning,
+            _ => State::New,
+        },
+        last_review: utc(s.last_review.unwrap_or(now)),
+    };
+    let next = FSRS::default().next(card, utc(now), rating).card;
+    let due = next.due.timestamp();
+    sqlx::query(
+        "UPDATE cards SET due = ?, state = ?, stability = ?, difficulty = ?,
+            scheduled_days = ?, reps = ?, lapses = ?, last_review = ?
+         WHERE id = ?",
+    )
+    .bind(due)
+    .bind(next.state as i64)
+    .bind(next.stability)
+    .bind(next.difficulty)
+    .bind(next.scheduled_days)
+    .bind(next.reps)
+    .bind(next.lapses)
+    .bind(now)
+    .bind(card_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO review_log (card_id, rating, reviewed_at) VALUES (?, ?, ?)")
+        .bind(card_id)
+        .bind(rating as i64)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(due))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::study::{self, CardEdit, TopicEdit};
+
+    const DAY: i64 = 86_400;
+    const T0: i64 = 1_800_000_000;
+
+    /// A topic with `n` new cards, ids 1 to `n`.
+    async fn with_cards(n: usize) -> SqlitePool {
+        let pool = crate::connect("sqlite::memory:").await.unwrap();
+        let topic = study::create_topic(&pool, "Rust", T0).await.unwrap();
+        let e = CardEdit {
+            question: "Q".into(),
+            answer: "A".into(),
+            source: String::new(),
+        };
+        for _ in 0..n {
+            assert!(study::create_card(&pool, topic, &e, T0).await.unwrap());
+        }
+        pool
+    }
+
+    async fn ids(pool: &SqlitePool, now: i64, midnight: i64, new: u32) -> Vec<i64> {
+        let q = queue(pool, now, midnight, new).await.unwrap();
+        q.iter().map(|c| c.id).collect()
+    }
+
+    #[tokio::test]
+    async fn good_pushes_the_card_out_and_again_brings_it_back() {
+        let pool = with_cards(1).await;
+        let mut now = T0;
+        let mut gaps = Vec::new();
+        for _ in 0..5 {
+            let due = rate(&pool, 1, Rating::Good, now).await.unwrap().unwrap();
+            gaps.push(due - now);
+            now = due;
+        }
+        assert!(gaps[0] < DAY, "a first Good is asked again the same day");
+        assert!(gaps.is_sorted_by(|a, b| a < b), "{gaps:?}");
+        assert!(gaps[4] > 21 * DAY, "{gaps:?}");
+
+        // Forgotten: back within the day, and the next Good is a short step.
+        let due = rate(&pool, 1, Rating::Again, now).await.unwrap().unwrap();
+        assert!(due > now && due - now < DAY);
+        let again = rate(&pool, 1, Rating::Good, due).await.unwrap().unwrap();
+        assert!(again - due < gaps[4]);
+
+        let (state, reps, lapses, last, logged): (i64, i64, i64, i64, String) = sqlx::query_as(
+            "SELECT state, reps, lapses, last_review,
+                (SELECT group_concat(rating, '') FROM review_log) FROM cards",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((state, reps, lapses, last), (2, 7, 1, due));
+        assert_eq!(logged, "3333313");
+
+        assert_eq!(rate(&pool, 9, Rating::Good, now).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn better_ratings_wait_longer() {
+        let pool = with_cards(4).await;
+        let mut dues = Vec::new();
+        for (id, r) in (1..).zip([Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]) {
+            dues.push(rate(&pool, id, r, T0).await.unwrap().unwrap());
+        }
+        assert!(dues.is_sorted_by(|a, b| a < b), "{dues:?}");
+    }
+
+    #[tokio::test]
+    async fn queue_is_overdue_first_then_new_up_to_the_limit() {
+        let pool = with_cards(6).await;
+        assert_eq!(ids(&pool, T0, T0, 3).await, [1, 2, 3]);
+        assert!(ids(&pool, T0, T0, 0).await.is_empty());
+
+        // Two started today: one new card left today. Not due yet, they wait.
+        rate(&pool, 2, Rating::Good, T0).await.unwrap(); // 10 min
+        rate(&pool, 1, Rating::Again, T0 + 60).await.unwrap(); // 1 min
+        assert_eq!(ids(&pool, T0 + 60, T0, 3).await, [3]);
+        // Once due they come first, longest overdue at the top. Rating them
+        // again doesn't use up another new card.
+        assert_eq!(ids(&pool, T0 + 900, T0, 3).await, [1, 2, 3]);
+        rate(&pool, 1, Rating::Again, T0 + 900).await.unwrap();
+        assert_eq!(ids(&pool, T0 + 900, T0, 3).await, [2, 3]);
+        // A lowered limit asks no new cards rather than all of them.
+        assert_eq!(ids(&pool, T0 + 900, T0, 1).await, [2]);
+
+        // The next day the limit starts over.
+        let tomorrow = T0 + DAY;
+        assert_eq!(ids(&pool, tomorrow, tomorrow, 3).await, [2, 1, 3, 4, 5]);
+
+        // A paused topic asks nothing.
+        let paused = TopicEdit {
+            name: "Rust".into(),
+            color: "#4c8dff".into(),
+            active: false,
+        };
+        study::update_topic(&pool, 1, &paused).await.unwrap();
+        assert!(ids(&pool, tomorrow, tomorrow, 3).await.is_empty());
+    }
+}

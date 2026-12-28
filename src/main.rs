@@ -9,6 +9,7 @@ mod review;
 mod review_admin;
 mod routine;
 mod routine_admin;
+mod srs;
 mod study;
 mod study_admin;
 mod tasks;
@@ -42,6 +43,8 @@ struct AppState {
     ai: Option<Arc<ai::Ai>>,
     /// When the end-of-day review is written and shown on the TV.
     review_at: chrono::NaiveTime,
+    /// How many new study cards to ask a day (`STUDY_NEW_PER_DAY`).
+    new_per_day: u32,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -88,6 +91,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let review_at = chrono::NaiveTime::parse_from_str(&env_or("DAY_REVIEW_AT", "22:00"), "%H:%M")
         .map_err(|e| format!("DAY_REVIEW_AT: {e}"))?;
+    let new_per_day = env_or("STUDY_NEW_PER_DAY", "10")
+        .parse()
+        .map_err(|e| format!("STUDY_NEW_PER_DAY: {e}"))?;
     let ai = ai::Ai::from_env(|name| env_or(name, "")).map(Arc::new);
     match &ai {
         Some(ai) => println!("AI: {}", ai.describe()),
@@ -103,6 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         admin,
         ai,
         review_at,
+        new_per_day,
     };
     axum::serve(listener, app(state)).await?;
     Ok(())
@@ -242,6 +249,7 @@ mod tests {
             ai: None,
             // Always evening, so a stored review shows on the TV.
             review_at: chrono::NaiveTime::MIN,
+            new_per_day: 10,
         }
     }
 
@@ -832,6 +840,7 @@ mod tests {
         .await
         .unwrap();
         assert!(due, "a new card is due at once");
+        assert!(read("/admin/study").await.2.contains("1 due now"));
 
         // Edit the card and the topic; editing keeps the card's schedule.
         sqlx::query("UPDATE cards SET state = 2, last_review = 5, due = 99")

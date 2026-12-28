@@ -3,7 +3,7 @@
 {% block body_class %}board{% endblock %}
 {% block content %}
 <main class="board-main">
-  <div class="bar"><a href="/admin">← Departures</a><span>Topics</span></div>
+  <div class="bar"><a href="/admin">← Departures</a><span>{{ due }} due now</span></div>
   <h1 class="edit-title">Study</h1>
 
   <form class="cmd" method="post" action="/admin/study">
