@@ -1,5 +1,5 @@
 //! Phone pages for study topics and cards (#26): add, edit and delete; and
-//! rating the card that's on the TV (#29).
+//! rating the card that's on the TV (#29); and cards the AI drafts from notes (#30).
 //! Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
@@ -17,6 +17,7 @@ use crate::{
     AppState,
     admin::{bad_request, now, server_error, today},
     calendar::local_midnight,
+    card_drafts::{self, Draft},
     page,
     routine_admin::hex_color,
     srs,
@@ -29,6 +30,8 @@ pub fn routes() -> Router<AppState> {
         .route("/study/{id}", get(topic_page).post(save_topic))
         .route("/study/{id}/delete", post(delete_topic))
         .route("/study/{id}/cards", post(create_card))
+        .route("/study/{id}/drafts", get(notes_page).post(draft_cards))
+        .route("/study/{id}/drafts/save", post(save_drafts))
         .route("/review", get(review_page).post(rate))
         .route("/cards/{id}", get(card_page).post(save_card))
         .route("/cards/{id}/delete", post(delete_card))
@@ -165,8 +168,12 @@ fn parse_card(f: &CardForm) -> Result<CardEdit, String> {
             .ok_or("A card needs a question of up to 500 characters")?,
         answer: required(&f.answer, 2000)
             .ok_or("A card needs an answer of up to 2000 characters")?,
-        source: text(&f.source, 200).ok_or("The source can be up to 200 characters")?,
+        source: card_source(&f.source)?,
     })
+}
+
+fn card_source(raw: &str) -> Result<String, String> {
+    text(raw, 200).ok_or_else(|| "The source can be up to 200 characters".into())
 }
 
 async fn create_card(
@@ -178,7 +185,7 @@ async fn create_card(
         Ok(e) => e,
         Err(msg) => return bad_request(&msg),
     };
-    match study::create_card(&s.pool, topic, &edit, now()).await {
+    match study::create_cards(&s.pool, topic, &[edit], now()).await {
         Ok(true) => to_topic(topic),
         Ok(false) => not_found(),
         Err(e) => server_error(e),
@@ -219,6 +226,114 @@ async fn delete_card(State(s): State<AppState>, Path(id): Path<i64>) -> Response
     match study::delete_card(&s.pool, id).await {
         Ok(Some(topic)) => to_topic(topic),
         Ok(None) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+// ---------- cards from notes (#30) ----------
+
+/// The notes form; above it the drafts, once there are any. They live only on
+/// this page until they're saved.
+#[derive(Template)]
+#[template(path = "study_drafts.html")]
+struct DraftsPage {
+    topic: Topic,
+    notes: String,
+    source: String,
+    drafts: Vec<Draft>,
+    error: Option<String>,
+}
+
+async fn find_topic(s: &AppState, id: i64) -> Result<Topic, Response> {
+    match study::topic(&s.pool, id).await {
+        Ok(Some(t)) => Ok(t),
+        Ok(None) => Err(not_found()),
+        Err(e) => Err(server_error(e)),
+    }
+}
+
+async fn notes_page(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, Response> {
+    let off = card_drafts::off(s.ai.as_deref());
+    Ok(page(DraftsPage {
+        topic: find_topic(&s, id).await?,
+        notes: String::new(),
+        source: String::new(),
+        drafts: Vec::new(),
+        error: off,
+    })
+    .await)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NotesForm {
+    notes: String,
+    source: String,
+}
+
+async fn draft_cards(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<NotesForm>,
+) -> Result<Response, Response> {
+    let notes = text(&f.notes, 20_000)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| bad_request("Paste notes of up to 20000 characters"))?;
+    let source = card_source(&f.source).map_err(|msg| bad_request(&msg))?;
+    let topic = find_topic(&s, id).await?;
+    let cards = study::cards(&s.pool, id).await.map_err(server_error)?;
+    let known: Vec<String> = cards.into_iter().map(|c| c.question).collect();
+    let (drafts, error) =
+        match card_drafts::write(s.ai.as_deref(), &topic.name, &notes, &known).await {
+            Ok(drafts) => (drafts, None),
+            Err(msg) => (Vec::new(), Some(msg)),
+        };
+    Ok(page(DraftsPage {
+        topic,
+        notes,
+        source,
+        drafts,
+        error,
+    })
+    .await)
+}
+
+/// The ticked cards of the drafts form, which sends its fields in order: the
+/// source, then per card "keep" (only when ticked), question and answer.
+fn kept(fields: Vec<(String, String)>) -> Result<Vec<CardEdit>, String> {
+    let (mut cards, mut card, mut keep) = (Vec::new(), CardForm::default(), false);
+    for (name, value) in fields {
+        match name.as_str() {
+            "source" => card.source = value,
+            "keep" => keep = true,
+            "question" => card.question = value,
+            "answer" => {
+                card.answer = value;
+                if std::mem::take(&mut keep) {
+                    cards.push(parse_card(&card)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    if cards.is_empty() {
+        return Err("Tick the cards to keep".into());
+    }
+    Ok(cards)
+}
+
+async fn save_drafts(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let cards = match kept(fields) {
+        Ok(c) => c,
+        Err(msg) => return bad_request(&msg),
+    };
+    match study::create_cards(&s.pool, id, &cards, now()).await {
+        Ok(true) => to_topic(id),
+        Ok(false) => not_found(),
         Err(e) => server_error(e),
     }
 }

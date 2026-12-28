@@ -100,26 +100,34 @@ pub async fn card(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Card>> {
         .await
 }
 
-/// Adds a new card, due now. False when there is no such topic.
-pub async fn create_card(
+/// Adds new cards, due now: all of them or none. False when there is no such
+/// topic.
+pub async fn create_cards(
     pool: &SqlitePool,
     topic_id: i64,
-    e: &CardEdit,
+    cards: &[CardEdit],
     now: i64,
 ) -> sqlx::Result<bool> {
-    let r = sqlx::query(
-        "INSERT INTO cards (topic_id, question, answer, source, due, created_at)
-         SELECT id, ?, ?, ?, ?, ? FROM topics WHERE id = ?",
-    )
-    .bind(&e.question)
-    .bind(&e.answer)
-    .bind(&e.source)
-    .bind(now)
-    .bind(now)
-    .bind(topic_id)
-    .execute(pool)
-    .await?;
-    Ok(r.rows_affected() == 1)
+    let mut tx = pool.begin().await?;
+    for e in cards {
+        let r = sqlx::query(
+            "INSERT INTO cards (topic_id, question, answer, source, due, created_at)
+             SELECT id, ?, ?, ?, ?, ? FROM topics WHERE id = ?",
+        )
+        .bind(&e.question)
+        .bind(&e.answer)
+        .bind(&e.source)
+        .bind(now)
+        .bind(now)
+        .bind(topic_id)
+        .execute(&mut *tx)
+        .await?;
+        if r.rows_affected() != 1 {
+            return Ok(false);
+        }
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Changes the text and keeps the schedule. Returns the card's topic, None

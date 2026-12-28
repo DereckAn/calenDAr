@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}calenDAr · Cards from notes{% endblock %}
+{% block body_class %}board{% endblock %}
+{% block content %}
+<main class="board-main">
+  <div class="bar"><a href="/admin/study/{{ topic.id }}">← {{ topic.name }}</a><span>AI drafts</span></div>
+  <h1 class="edit-title">Cards from notes</h1>
+  {% if let Some(e) = error %}<p class="suggest-note" role="alert">{{ e }}</p>{% endif %}
+
+  {% if !drafts.is_empty() %}
+  <p class="hint">Nothing is saved yet. Tick the cards to keep, change what you like, then save.</p>
+  <form method="post" action="/admin/study/{{ topic.id }}/drafts/save" onsubmit="if (!this.querySelector('[name=keep]:checked')) { alert('Tick the cards to keep first.'); return false; } this.querySelector('.go').disabled = true;">
+    <input type="hidden" name="source" value="{{ source }}">
+    {% for d in drafts %}
+    <fieldset class="edit draft">
+      <label class="check"><input type="checkbox" name="keep"> Keep this card</label>
+      <label>Question <textarea name="question" rows="3" required maxlength="500">{{ d.question }}</textarea></label>
+      <label>Answer <textarea name="answer" rows="5" required maxlength="2000">{{ d.answer }}</textarea></label>
+    </fieldset>
+    {% endfor %}
+    <div class="edit"><button type="submit" class="go">Save ticked cards</button></div>
+  </form>
+  {% endif %}
+
+  <form class="edit{% if !drafts.is_empty() %} plan-add{% endif %}" method="post" action="/admin/study/{{ topic.id }}/drafts" onsubmit="const b = this.querySelector('button'); b.disabled = true; b.dataset.label = b.textContent; b.textContent = 'Writing…'">
+    <label>Notes <small>or just what you want to learn</small>
+      <textarea name="notes" rows="10" required maxlength="20000">{{ notes }}</textarea>
+    </label>
+    <label>Source <small>optional, goes on every card: book, page, link</small>
+      <input name="source" value="{{ source }}" maxlength="200" autocomplete="off">
+    </label>
+    <button type="submit" class="{% if drafts.is_empty() %}go{% else %}ghost{% endif %}">{% if drafts.is_empty() %}Draft cards{% else %}Draft again{% endif %}</button>
+    <p class="hint">Your notes are sent to the AI service set up for calenDAr.</p>
+  </form>
+</main>
+<script>
+  // Coming back with the browser's back button: the buttons work again.
+  addEventListener("pageshow", () => {
+    for (const b of document.querySelectorAll("button")) {
+      b.disabled = false;
+      if (b.dataset.label) b.textContent = b.dataset.label;
+    }
+  });
+</script>
+{% endblock %}
