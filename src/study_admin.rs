@@ -1,4 +1,5 @@
-//! Phone pages for study topics and cards (#26): add, edit and delete.
+//! Phone pages for study topics and cards (#26): add, edit and delete; and
+//! rating the card that's on the TV (#29).
 //! Behind the PIN guard with the rest of /admin.
 
 use askama::Template;
@@ -9,6 +10,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use rs_fsrs::Rating;
 use serde::Deserialize;
 
 use crate::{
@@ -27,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/study/{id}", get(topic_page).post(save_topic))
         .route("/study/{id}/delete", post(delete_topic))
         .route("/study/{id}/cards", post(create_card))
+        .route("/review", get(review_page).post(rate))
         .route("/cards/{id}", get(card_page).post(save_card))
         .route("/cards/{id}/delete", post(delete_card))
 }
@@ -216,6 +219,45 @@ async fn delete_card(State(s): State<AppState>, Path(id): Path<i64>) -> Response
     match study::delete_card(&s.pool, id).await {
         Ok(Some(topic)) => to_topic(topic),
         Ok(None) => not_found(),
+        Err(e) => server_error(e),
+    }
+}
+
+// ---------- rating (#29) ----------
+
+#[derive(Template)]
+#[template(path = "study_review.html")]
+struct ReviewPage {
+    shown: Option<srs::Shown>,
+}
+
+/// The card that's on the TV now.
+async fn review_page(State(s): State<AppState>) -> Response {
+    let midnight = local_midnight(today()).timestamp();
+    match s.study.current(&s.pool, now(), midnight).await {
+        Ok(shown) => page(ReviewPage { shown }).await,
+        Err(e) => server_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RatingForm {
+    card: i64,
+    rating: u8,
+}
+
+/// Rates the card I was looking at, even if the TV has moved on since. One
+/// that's gone or already rated changes nothing: on to the next.
+async fn rate(State(s): State<AppState>, Form(f): Form<RatingForm>) -> Response {
+    let rating = match f.rating {
+        1 => Rating::Again,
+        2 => Rating::Hard,
+        3 => Rating::Good,
+        4 => Rating::Easy,
+        _ => return bad_request("Rate a card from 1 to 4"),
+    };
+    match srs::rate(&s.pool, f.card, rating, now()).await {
+        Ok(_) => Redirect::to("/admin/review").into_response(),
         Err(e) => server_error(e),
     }
 }

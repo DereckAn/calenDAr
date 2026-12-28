@@ -74,7 +74,7 @@
 {% endmacro %}
 
 {% macro study(study) %}
-<section class="tv-side-box tv-study" id="study">
+<section class="tv-side-box tv-study" id="study" data-card="{% if let Some(s) = study %}{{ s.card.id }}{% endif %}">
   {% if let Some(s) = study %}
   <h2>Study · <span class="tv-doing-proj">{{ s.topic }}</span></h2>
   <p class="tv-question">{{ s.card.question }}</p>

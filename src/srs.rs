@@ -143,23 +143,22 @@ fn utc(t: i64) -> DateTime<Utc> {
 }
 
 /// Records how well I remembered a card and sets when it comes back. Returns
-/// the new due time, None when there is no such card.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the rating buttons come with #29")
-)]
+/// the new due time, None when there is no such card or it isn't due: a double
+/// tap must not count twice.
 pub async fn rate(
     pool: &SqlitePool,
     card_id: i64,
     rating: Rating,
     now: i64,
 ) -> sqlx::Result<Option<i64>> {
-    let mut tx = pool.begin().await?;
+    // Takes the write lock before reading, so two taps can't both see it due.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let Some(s): Option<Schedule> = sqlx::query_as(
         "SELECT due, state, stability, difficulty, scheduled_days, reps, lapses, last_review
-         FROM cards WHERE id = ?",
+         FROM cards WHERE id = ? AND due <= ?",
     )
     .bind(card_id)
+    .bind(now)
     .fetch_optional(&mut *tx)
     .await?
     else {
@@ -267,7 +266,9 @@ mod tests {
         assert_eq!((state, reps, lapses, last), (2, 7, 1, due));
         assert_eq!(logged, "3333313");
 
+        // No such card; or a second tap, when it isn't due anymore.
         assert_eq!(rate(&pool, 9, Rating::Good, now).await.unwrap(), None);
+        assert_eq!(rate(&pool, 1, Rating::Good, due).await.unwrap(), None);
     }
 
     #[tokio::test]

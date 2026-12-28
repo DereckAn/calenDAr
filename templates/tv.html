@@ -150,6 +150,15 @@
       }
     }
 
+    // Every 3 s: is another study card on by now? Then don't wait for the
+    // next refresh. If the server doesn't answer, refresh() will notice.
+    async function followCard() {
+      try {
+        const res = await fetch("/tv/study", { cache: "no-store" });
+        if (res.ok && (await res.text()) !== $("study").dataset.card) refresh();
+      } catch {}
+    }
+
     // Full reload at 03:30 to clear memory, but only if the server is up:
     // a reload while it's down would leave the TV on an error page.
     function nightlyReload() {
@@ -168,6 +177,7 @@
     fitCard();
     setInterval(tick, 1000);
     setInterval(refresh, 30 * 1000);
+    setInterval(followCard, 3 * 1000);
     nightlyReload();
   })();
 </script>
