@@ -36,6 +36,8 @@ pub fn routes() -> Router<AppState> {
         .route("/plan/day/suggest", post(suggest))
         .route("/plan/tasks/{id}/time", post(set_time))
         .route("/plan/tasks/{id}/reject", post(reject))
+        .route("/plan/topics/{id}/time", post(accept_study))
+        .route("/plan/topics/{id}/reject", post(reject_study))
         .route("/plan/week", get(week))
         .route("/plan/week/suggest", post(suggest_week))
         .route("/plan/month", get(month))
@@ -220,7 +222,10 @@ struct ListRow {
 
 /// A suggested time to accept (as is or edited) or reject.
 struct DraftCard {
+    /// The task, or the topic to re-study (#74) with its id made negative.
     id: i64,
+    /// Where its form goes: this + "/time" or "/reject".
+    action: String,
     title: String,
     time: String,
     duration: i64,
@@ -311,10 +316,11 @@ async fn day_view(
                 None => None,
             },
             planner::drafts(&s.pool, date, today()).await?,
+            planner::study_drafts(&s.pool, date, today(), now).await?,
         ))
     }
     .await;
-    let (blocks, events, scheduled, unscheduled, picked, drafts) = match data {
+    let (blocks, events, scheduled, unscheduled, picked, drafts, study) = match data {
         Ok(d) => d,
         Err(e) => return server_error(e),
     };
@@ -367,6 +373,17 @@ async fn day_view(
             let start = minutes(date, d.start_at);
             Item::new(Kind::Draft, t.id, &t.title, start, start + d.duration_min)
         }))
+        .chain(study.iter().map(|(d, w)| {
+            let start = minutes(date, d.start_at);
+            let title = planner::restudy_title(&w.topic);
+            Item::new(
+                Kind::Draft,
+                -d.topic_id,
+                &title,
+                start,
+                start + d.duration_min,
+            )
+        }))
         .collect();
     lay_out(&mut block_items);
     lay_out(&mut items);
@@ -402,6 +419,41 @@ async fn day_view(
         _ => "",
     };
 
+    let clock = |ts: i64| {
+        Local
+            .timestamp_opt(ts, 0)
+            .single()
+            .map_or_else(String::new, |l| l.format("%H:%M").to_string())
+    };
+    let mut cards: Vec<(i64, DraftCard)> = drafts
+        .into_iter()
+        .map(|(d, t)| {
+            let card = DraftCard {
+                id: t.id,
+                action: format!("/admin/plan/tasks/{}", t.id),
+                time: clock(d.start_at),
+                duration: d.duration_min,
+                reason: d.reason,
+                meta: meta(&t, date),
+                title: t.title,
+            };
+            (d.start_at, card)
+        })
+        .chain(study.into_iter().map(|(d, w)| {
+            let card = DraftCard {
+                id: -d.topic_id,
+                action: format!("/admin/plan/topics/{}", d.topic_id),
+                time: clock(d.start_at),
+                duration: d.duration_min,
+                reason: d.reason,
+                meta: format!("Weak topic · {}% right lately", w.success_rate),
+                title: planner::restudy_title(&w.topic),
+            };
+            (d.start_at, card)
+        }))
+        .collect();
+    cards.sort_by_key(|(start, _)| *start);
+
     page(DayPage {
         date: ymd(date),
         label,
@@ -434,20 +486,7 @@ async fn day_view(
             })
             .collect(),
         picked: picked.map(|t| picked_task(t, date)),
-        drafts: drafts
-            .into_iter()
-            .map(|(d, t)| DraftCard {
-                id: t.id,
-                time: Local
-                    .timestamp_opt(d.start_at, 0)
-                    .single()
-                    .map_or_else(String::new, |l| l.format("%H:%M").to_string()),
-                duration: d.duration_min,
-                reason: d.reason,
-                meta: meta(&t, date),
-                title: t.title,
-            })
-            .collect(),
+        drafts: cards.into_iter().map(|(_, card)| card).collect(),
         can_plan: date >= today(),
         note,
         week: week_href(date),
@@ -540,6 +579,37 @@ async fn set_time(
     // Accepting a suggestion comes through here too; either way it's settled.
     match planner::drop_draft(&s.pool, id).await {
         Ok(()) => Redirect::to(&day_href(slot.date)).into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+/// Accepts a suggested re-study session (#74): it becomes a task.
+async fn accept_study(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<TimeForm>,
+) -> Response {
+    let slot = match parse_slot(&f) {
+        Ok(s) => s,
+        Err(msg) => return bad_request(&msg),
+    };
+    match planner::accept_study(&s.pool, id, &slot, now()).await {
+        Ok(()) => Redirect::to(&day_href(slot.date)).into_response(),
+        Err(e) => server_error(e),
+    }
+}
+
+async fn reject_study(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<TimeForm>,
+) -> Response {
+    let date = match parse_date(&f.date) {
+        Ok(d) => d,
+        Err(msg) => return bad_request(&msg),
+    };
+    match planner::reject_study(&s.pool, id).await {
+        Ok(()) => Redirect::to(&day_href(date)).into_response(),
         Err(e) => server_error(e),
     }
 }

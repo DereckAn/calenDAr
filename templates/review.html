@@ -36,6 +36,16 @@
 
   {% call group("Routine", r.blocks()) %}{% endcall %}
   {% call group("Tasks", r.tasks()) %}{% endcall %}
+  {% if !r.stats.weak.is_empty() %}
+  <section class="group">
+    <h2>Weak topics · re-study</h2>
+    <ul class="notes">
+      {% for w in r.stats.weak %}
+      <li>{{ w.topic }}<small>{{ w.success_rate }}% right in two weeks</small></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
   {% if !r.stats.missed.is_empty() %}
   <section class="group">
     <h2>Missed cards</h2>

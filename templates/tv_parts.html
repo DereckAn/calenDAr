@@ -76,7 +76,7 @@
 {% macro study(study) %}
 <section class="tv-side-box tv-study" id="study" data-card="{% if let Some(s) = study %}{{ s.card.id }}{% endif %}">
   {% if let Some(s) = study %}
-  <h2>Study · <span class="tv-doing-proj">{{ s.topic }}</span></h2>
+  <h2>Study · <span class="tv-doing-proj">{{ s.topic }}</span> <span class="tag {{ s.level.class() }}">{{ s.level.label() }}</span></h2>
   <p class="tv-question">{{ s.card.question }}</p>
   <p class="tv-answer" data-reveal="{{ s.reveal_at }}"{% if !s.revealed %} hidden{% endif %}>{{ s.card.answer }}</p>
   {% else %}

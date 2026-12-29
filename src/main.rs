@@ -4,6 +4,7 @@ mod auth;
 mod backup;
 mod calendar;
 mod card_drafts;
+mod mastery;
 mod plan_admin;
 mod planner;
 mod review;
@@ -1101,6 +1102,64 @@ mod tests {
         // Deleting the missed card keeps its follow-up.
         write("/admin/cards/1/delete", "").await;
         assert!(read("/admin/study/1").await.contains("Rc or Box"));
+    }
+
+    #[tokio::test]
+    async fn weak_topics_are_suggested() {
+        let s = state(true).await;
+        let c = login(&s).await;
+        let read = async |path: &str| send(&s, authed(get(path), &c)).await.2;
+        let write =
+            async |path: &str, form: &str| send(&s, authed(post_form(path, form), &c)).await.0;
+        write("/admin/study", "name=Rust").await;
+        for i in 1..=4 {
+            write("/admin/study/1/cards", &format!("question=Q{i}&answer=A")).await;
+        }
+        assert!(read("/admin/study").await.contains("Learning"));
+        for i in 1..=3 {
+            write("/admin/review", &format!("card={i}&rating=1")).await;
+        }
+        // On the phone, on the TV next to its card, and in the day's review.
+        assert!(
+            read("/admin/study")
+                .await
+                .contains("0% right in two weeks · 3 missed this week")
+        );
+        assert!(
+            send(&s, get("/tv/panels"))
+                .await
+                .2
+                .contains(r#"<span class="tag delayed">Weak</span>"#)
+        );
+        let today = chrono::Local::now().date_naive();
+        write(&format!("/admin/history/{today}/review"), "").await;
+        assert!(
+            read(&format!("/admin/history/{today}"))
+                .await
+                .contains("Weak topics")
+        );
+
+        // A suggested session, rejected and then accepted.
+        let day = today + chrono::Days::new(1);
+        let url = format!("/admin/plan/day?date={day}");
+        let form = format!("date={day}&time=18:00&duration=30");
+        for (action, task) in [("reject", false), ("time", true)] {
+            let start = calendar::local_to_utc(day.and_hms_opt(17, 0, 0).unwrap());
+            sqlx::query("INSERT INTO study_drafts VALUES (1, ?, ?, 30, 'Re-read Q1')")
+                .bind(day.to_string())
+                .bind(start.timestamp())
+                .execute(&s.pool)
+                .await
+                .unwrap();
+            let page = read(&url).await;
+            assert!(page.contains("Weak topic · 0% right lately"), "{page}");
+            assert!(page.contains(r#"id="draft--1""#) && page.contains("17:00–17:30"));
+            let path = format!("/admin/plan/topics/1/{action}");
+            assert_eq!(write(&path, &form).await, StatusCode::SEE_OTHER);
+            let page = read(&url).await;
+            assert!(!page.contains("Suggested times"));
+            assert_eq!(page.contains("18:00–18:30"), task);
+        }
     }
 
     #[tokio::test]

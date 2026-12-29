@@ -20,14 +20,14 @@
   {% else %}
   <div class="cols" aria-hidden="true"><span></span><span>Cards</span><span>Topic</span><span></span></div>
   <ul class="rows">
-    {% for t in topics %}
+    {% for (t, k) in topics %}
     <li class="row{% if !t.active %} done off{% endif %}">
       <span class="swatch" style="background: {{ t.color }}" aria-hidden="true"></span>
       <a href="/admin/study/{{ t.id }}">
         <span class="t">{{ t.cards }}</span>
-        <span class="name">{{ t.name }}</span>
+        <span class="name">{{ t.name }}{% if let Some(r) = k.rate() %}<small>{{ r }}% right in two weeks{% if k.missed_week > 0 %} · {{ k.missed_week }} missed this week{% endif %}</small>{% endif %}</span>
       </a>
-      {% if !t.active %}<span class="tag standby">Paused</span>{% endif %}
+      {% if !t.active %}<span class="tag standby">Paused</span>{% else if t.cards > 0 %}<span class="tag {{ k.level().class() }}">{{ k.level().label() }}</span>{% endif %}
     </li>
     {% endfor %}
   </ul>
