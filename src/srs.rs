@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use rs_fsrs::{FSRS, Rating, State};
 use sqlx::SqlitePool;
 
-use crate::study::{self, Card};
+use crate::mastery::{self, Level};
+use crate::study::Card;
 
 /// The cards to ask at `now`: the ones due for review, longest overdue first,
 /// then new cards, oldest first. New cards stop at `new_per_day`, counting the
@@ -61,6 +62,8 @@ pub struct Rotation {
 pub struct Shown {
     pub card: Card,
     pub topic: String,
+    /// How well I know the topic (#74).
+    pub level: Level,
     /// When the answer shows, Unix seconds.
     pub reveal_at: i64,
     pub revealed: bool,
@@ -100,10 +103,14 @@ impl Rotation {
         let Some((card, since)) = self.pick(queue, now) else {
             return Ok(None);
         };
-        let topic = study::topic(pool, card.topic_id).await?;
+        let topic = mastery::standings(pool, now)
+            .await?
+            .into_iter()
+            .find(|t| t.topic_id == card.topic_id);
         let reveal_at = since + self.reveal;
         Ok(Some(Shown {
             card,
+            level: topic.as_ref().map_or(Level::Learning, |t| t.level()),
             topic: topic.map(|t| t.name).unwrap_or_default(),
             reveal_at,
             revealed: now >= reveal_at,

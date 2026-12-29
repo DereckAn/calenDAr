@@ -18,6 +18,7 @@ use crate::{
     admin::{bad_request, now, server_error, today},
     calendar::local_midnight,
     card_drafts::{self, Draft, FollowUp},
+    mastery::{self, Standing},
     page,
     routine_admin::hex_color,
     srs,
@@ -51,7 +52,7 @@ fn not_found() -> Response {
 #[derive(Template)]
 #[template(path = "study.html")]
 struct ListPage {
-    topics: Vec<Topic>,
+    topics: Vec<(Topic, Standing)>,
     /// Cards to ask now, new ones up to today's limit.
     due: usize,
 }
@@ -59,7 +60,7 @@ struct ListPage {
 async fn list(State(s): State<AppState>) -> Response {
     let midnight = local_midnight(today()).timestamp();
     match (
-        study::topics(&s.pool).await,
+        topics_with_standing(&s).await,
         srs::queue(&s.pool, now(), midnight, s.study.new_per_day).await,
     ) {
         (Ok(topics), Ok(queue)) => {
@@ -68,6 +69,18 @@ async fn list(State(s): State<AppState>) -> Response {
         }
         (Err(e), _) | (_, Err(e)) => server_error(e),
     }
+}
+
+async fn topics_with_standing(s: &AppState) -> sqlx::Result<Vec<(Topic, Standing)>> {
+    let mut standings = mastery::standings(&s.pool, now()).await?;
+    Ok(study::topics(&s.pool)
+        .await?
+        .into_iter()
+        .filter_map(|t| {
+            let at = standings.iter().position(|x| x.topic_id == t.id)?;
+            Some((t, standings.swap_remove(at)))
+        })
+        .collect())
 }
 
 /// A ticked checkbox arrives as "on", an unticked one not at all.

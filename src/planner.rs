@@ -2,7 +2,8 @@
 //! the server checks every suggestion, and the good ones wait as drafts
 //! until I accept, edit or reject them on the day view. "Plan my week" and
 //! "Plan my month" (#59) do the same with days for the week's tasks and weeks
-//! for the month's goals.
+//! for the month's goals. "Plan my day" also suggests when to re-study weak
+//! topics (#74); accepting one creates a task.
 
 use chrono::{Days, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::Deserialize;
@@ -12,6 +13,7 @@ use sqlx::SqlitePool;
 use crate::{
     ai::Ai,
     calendar::{self, local_midnight, local_to_utc},
+    mastery::{self, WeakTopic},
     plan_admin::weeks_of_month,
     routine,
     tasks::{self, Task, week_start},
@@ -51,6 +53,9 @@ struct Day {
     fixed: Vec<Fixed>,
     all_day: Vec<String>,
     tasks: Vec<Task>,
+    /// Weak topics to re-study. The AI gets them among the tasks, with the
+    /// topic's id made negative.
+    weak: Vec<WeakTopic>,
 }
 
 /// Why there are no suggestions.
@@ -97,6 +102,27 @@ fn at_minute(date: NaiveDate, min: u32) -> i64 {
 /// already in the past when I read it.
 fn soonest(now: i64) -> i64 {
     (now + 5 * 60 + 299).div_euclid(300) * 300
+}
+
+pub fn restudy_title(topic: &str) -> String {
+    format!("Re-study {topic}")
+}
+
+/// Weak topics without a re-study task that is open or on `date`.
+// ponytail: found by title, so a renamed task doesn't count; give tasks a
+// topic_id if that gets in the way.
+async fn to_restudy(pool: &SqlitePool, date: NaiveDate, now: i64) -> sqlx::Result<Vec<WeakTopic>> {
+    let mut weak = mastery::weak(pool, now).await?;
+    if weak.is_empty() {
+        return Ok(weak);
+    }
+    let planned: Vec<String> =
+        sqlx::query_scalar("SELECT title FROM tasks WHERE status != 'done' OR horizon_date = ?")
+            .bind(date.to_string())
+            .fetch_all(pool)
+            .await?;
+    weak.retain(|w| !planned.contains(&restudy_title(&w.topic)));
+    Ok(weak)
 }
 
 async fn gather(
@@ -156,6 +182,7 @@ async fn gather(
         fixed,
         all_day: all_day.into_iter().map(|e| e.title).collect(),
         tasks: candidates(pool, date, today).await?,
+        weak: to_restudy(pool, date, now).await?,
     })
 }
 
@@ -167,7 +194,9 @@ never overlap a fixed item or another suggestion; suggest each task at most once
 use the task's estimate as its length, or a realistic guess when it has none. \
 Overdue tasks and near deadlines come first. Leave short breaks when there is room. \
 If not everything fits, leave out what matters least instead of squeezing it in. \
-Start on 5-minute marks. The reason is one short, plain sentence (at most 15 words) on why this time.";
+Start on 5-minute marks. The reason is one short, plain sentence (at most 15 words) on why this time. \
+A task with \"re_study\" is a study topic they keep getting wrong: give it 20 to 45 minutes, after what is overdue or due that day. \
+Its reason (at most 25 words) says what to re-read, going by the missed cards and their sources.";
 
 fn schema() -> Value {
     json!({
@@ -225,7 +254,11 @@ fn prompt(day: &Day, now: i64) -> String {
             "estimate_min": t.duration_min,
             "deadline": t.due_date,
             "overdue": t.is_overdue(day.date),
-        })).collect::<Vec<_>>(),
+        })).chain(day.weak.iter().map(|w| json!({
+            "id": -w.topic_id,
+            "title": restudy_title(&w.topic),
+            "re_study": { "success_rate": w.success_rate, "missed_cards": w.missed_cards },
+        }))).collect::<Vec<_>>(),
     })
     .to_string()
 }
@@ -259,7 +292,9 @@ fn check(day: &Day, answer: Value) -> Result<Vec<Draft>, String> {
         }
         let start = local_to_utc(day.date.and_time(t)).timestamp();
         let end = start + s.length_min * 60;
-        let ok = day.tasks.iter().any(|t| t.id == s.task_id)
+        let known = day.tasks.iter().any(|t| t.id == s.task_id)
+            || day.weak.iter().any(|w| -w.topic_id == s.task_id);
+        let ok = known
             && kept.iter().all(|d| d.task_id != s.task_id)
             && start >= day.from
             && end <= day.to
@@ -293,7 +328,7 @@ pub async fn plan_day(
 ) -> Result<(), PlanError> {
     let ai = ai.ok_or(PlanError::NoKey)?;
     let day = gather(pool, range, date, today, now).await?;
-    if day.tasks.is_empty() {
+    if day.tasks.is_empty() && day.weak.is_empty() {
         return Err(PlanError::Nothing("Every task on this day has a time."));
     }
     if day.from >= day.to {
@@ -321,17 +356,25 @@ async fn store(
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     // Drafts for earlier days are never shown again.
-    sqlx::query("DELETE FROM plan_drafts WHERE date = ? OR date < ?")
+    for table in ["plan_drafts", "study_drafts"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE date = ? OR date < ?"
+        )))
         .bind(date.to_string())
         .bind(today.to_string())
         .execute(&mut *tx)
         .await?;
+    }
     for d in found {
-        sqlx::query(
+        // A negative id is a topic to re-study.
+        sqlx::query(if d.task_id < 0 {
+            "INSERT OR REPLACE INTO study_drafts (topic_id, date, start_at, duration_min, reason)
+             VALUES (?, ?, ?, ?, ?)"
+        } else {
             "INSERT OR REPLACE INTO plan_drafts (task_id, date, start_at, duration_min, reason)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(d.task_id)
+             VALUES (?, ?, ?, ?, ?)"
+        })
+        .bind(d.task_id.abs())
         .bind(date.to_string())
         .bind(d.start_at)
         .bind(d.duration_min)
@@ -370,6 +413,88 @@ pub async fn drafts(
             Some((d, t))
         })
         .collect())
+}
+
+/// A suggested time to re-study a weak topic (#74).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct StudyDraft {
+    pub topic_id: i64,
+    pub start_at: i64,
+    pub duration_min: i64,
+    pub reason: String,
+}
+
+/// The day's re-study drafts with their topics, by start time. Leaves out
+/// topics that recovered or got their session in the meantime.
+pub async fn study_drafts(
+    pool: &SqlitePool,
+    date: NaiveDate,
+    today: NaiveDate,
+    now: i64,
+) -> sqlx::Result<Vec<(StudyDraft, WeakTopic)>> {
+    if date < today {
+        return Ok(Vec::new());
+    }
+    let found: Vec<StudyDraft> = sqlx::query_as(
+        "SELECT topic_id, start_at, duration_min, reason FROM study_drafts
+         WHERE date = ? ORDER BY start_at, topic_id",
+    )
+    .bind(date.to_string())
+    .fetch_all(pool)
+    .await?;
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let weak = to_restudy(pool, date, now).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|d| {
+            let w = weak.iter().find(|w| w.topic_id == d.topic_id)?.clone();
+            Some((d, w))
+        })
+        .collect())
+}
+
+/// Accepts a re-study draft: it becomes a task at the time I chose, with what
+/// to re-read as its notes. Nothing happens when it's already settled.
+pub async fn accept_study(
+    pool: &SqlitePool,
+    topic_id: i64,
+    slot: &crate::plan_admin::Slot,
+    now: i64,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    let draft: Option<(String, String)> = sqlx::query_as(
+        "DELETE FROM study_drafts WHERE topic_id = ?
+         RETURNING reason, (SELECT name FROM topics WHERE id = topic_id)",
+    )
+    .bind(topic_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((reason, topic)) = draft {
+        sqlx::query(
+            "INSERT INTO tasks (title, notes, horizon, horizon_date, scheduled_start,
+                                duration_min, created_at)
+             VALUES (?, ?, 'today', ?, ?, ?, ?)",
+        )
+        .bind(restudy_title(&topic))
+        .bind(reason)
+        .bind(slot.date.to_string())
+        .bind(slot.start)
+        .bind(slot.duration_min)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+pub async fn reject_study(pool: &SqlitePool, topic_id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM study_drafts WHERE topic_id = ?")
+        .bind(topic_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Drops a task's drafts: rejected, or the task got its time or moved.
@@ -756,6 +881,7 @@ mod tests {
                 .filter(|t| ids.contains(&t.id))
                 .cloned()
                 .collect(),
+            weak: vec![],
         }
     }
 
@@ -880,6 +1006,68 @@ mod tests {
             .unwrap();
         assert_eq!(day.from, at(6, 0));
         assert_eq!(day.tasks.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn weak_topics_get_a_session() {
+        let pool = pool().await;
+        let now = at(9, 0);
+        // Three missed cards make topic 1 weak.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO topics (id, name, created_at) VALUES (1, 'Rust', 0);
+             INSERT INTO cards (id, topic_id, question, answer, source, due, created_at)
+                VALUES (1, 1, 'Q1', 'A', 'Book ch. 4', 0, 0), (2, 1, 'Q2', 'A', '', 0, 0),
+                       (3, 1, 'Q3', 'A', '', 0, 0);
+             INSERT INTO review_log (card_id, rating, reviewed_at)
+                VALUES (1, 1, {now}), (2, 1, {now}), (3, 1, {now});"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let range = DayRange::parse("06:00", "23:00").unwrap();
+        let day = async || gather(&pool, range, date(), date(), now).await.unwrap();
+        let d = day().await;
+        let p: Value = serde_json::from_str(&prompt(&d, now)).unwrap();
+        assert_eq!(p["tasks"][0]["id"], -1);
+        assert_eq!(p["tasks"][0]["title"], "Re-study Rust");
+        assert!(p["tasks"].to_string().contains("Book ch. 4"));
+
+        // Its suggestion is stored, and changes nothing until I accept it.
+        let found = check(
+            &d,
+            json!({ "suggestions": [s(-1, "10:00", 30), s(-2, "11:00", 30)] }),
+        );
+        store(&pool, date(), date(), &found.unwrap()).await.unwrap();
+        let waiting = async || {
+            let found = study_drafts(&pool, date(), date(), now).await.unwrap();
+            found.len()
+        };
+        assert_eq!(waiting().await, 1);
+        let slot = crate::plan_admin::Slot {
+            date: date(),
+            start: Some(at(18, 0)),
+            duration_min: Some(40),
+        };
+        // A second tap adds no second task.
+        for _ in 0..2 {
+            accept_study(&pool, 1, &slot, now).await.unwrap();
+        }
+        let tasks = tasks::scheduled_on(&pool, date()).await.unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            (tasks[0].title.as_str(), tasks[0].notes.as_str()),
+            ("Re-study Rust", "why")
+        );
+        assert_eq!(
+            (tasks[0].scheduled_start, tasks[0].duration_min),
+            (Some(at(18, 0)), Some(40))
+        );
+        // Not suggested again that day, even when done; the next day it is.
+        assert!(day().await.weak.is_empty());
+        tasks::toggle_done(&pool, tasks[0].id, now).await.unwrap();
+        assert!(day().await.weak.is_empty());
+        let next = date() + Days::new(1);
+        assert_eq!(to_restudy(&pool, next, now + 86400).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

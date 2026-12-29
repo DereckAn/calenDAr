@@ -38,7 +38,7 @@
   <section class="group drafts" id="drafts">
     <h2>Suggested times</h2>
     {% for d in drafts %}
-    <form class="edit draft" id="draft-{{ d.id }}" method="post" action="/admin/plan/tasks/{{ d.id }}/time" aria-label="Suggestion for {{ d.title }}">
+    <form class="edit draft" id="draft-{{ d.id }}" method="post" action="{{ d.action }}/time" aria-label="Suggestion for {{ d.title }}">
       <input type="hidden" name="date" value="{{ date }}">
       <h3>{{ d.title }}{% if !d.meta.is_empty() %}<small>{{ d.meta }}</small>{% endif %}</h3>
       <p>{{ d.reason }}</p>
@@ -48,7 +48,7 @@
       </div>
       <div class="pick-actions">
         <button type="submit" class="go">Accept</button>
-        <button type="submit" class="ghost" formaction="/admin/plan/tasks/{{ d.id }}/reject" formnovalidate>Reject</button>
+        <button type="submit" class="ghost" formaction="{{ d.action }}/reject" formnovalidate>Reject</button>
       </div>
     </form>
     {% endfor %}

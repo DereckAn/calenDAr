@@ -12,6 +12,7 @@ use crate::{
     admin::Status,
     ai::{self, Ai},
     calendar::local_midnight,
+    mastery::{self, WeakTopic},
     routine,
 };
 
@@ -24,6 +25,9 @@ pub struct Stats {
     /// Study cards rated Again (#73). Missing in reviews from before.
     #[serde(default)]
     pub missed: Vec<MissedCard>,
+    /// Topics to re-study (#74).
+    #[serde(default)]
+    pub weak: Vec<WeakTopic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -361,6 +365,8 @@ pub async fn build(pool: &SqlitePool, date: NaiveDate, now: i64) -> sqlx::Result
         blocks,
         tasks,
         missed,
+        // As it stood that day, for an older day.
+        weak: mastery::weak(pool, now.min(to - 1)).await?,
     })
 }
 
@@ -374,7 +380,9 @@ Then a verdict of 2 to 4 sentences: did today move them forward or was time wast
 and one concrete thing to change tomorrow. Games and rest are fine in their planned time; \
 call them out only when they ran over or pushed other blocks out. \
 \"missed_cards\" are study questions they got wrong today, with the new questions they saved to understand them; \
-they get no line, but name the topic in the verdict when it matters.";
+they get no line, but name the topic in the verdict when it matters. \
+\"weak_topics\" are topics they aren't really learning. Name each one in the verdict and suggest a re-study session for tomorrow in one extra sentence: \
+the topic, 20 to 45 minutes, and what to re-read, going by the missed cards and their sources.";
 
 fn schema() -> serde_json::Value {
     json!({
@@ -425,7 +433,7 @@ fn prompt(stats: &Stats) -> String {
         })
     });
     let items: Vec<_> = blocks.chain(tasks).collect();
-    json!({ "date": stats.date, "items": items, "missed_cards": stats.missed }).to_string()
+    json!({ "date": stats.date, "items": items, "missed_cards": stats.missed, "weak_topics": stats.weak }).to_string()
 }
 
 /// The AI's lines for the known ids only, and a verdict that isn't empty.
@@ -449,7 +457,11 @@ async fn write(ai: Option<&Ai>, stats: &Stats) -> Written {
     let Some(ai) = ai else {
         return Written::Note(no_key());
     };
-    if stats.blocks.is_empty() && stats.tasks.is_empty() && stats.missed.is_empty() {
+    if stats.blocks.is_empty()
+        && stats.tasks.is_empty()
+        && stats.missed.is_empty()
+        && stats.weak.is_empty()
+    {
         return Written::Note("Nothing planned or logged today.".into());
     }
     match ai.json(SYSTEM, &prompt(stats), schema()).await {
@@ -584,6 +596,7 @@ mod tests {
                 notes: vec![],
             }],
             missed: vec![],
+            weak: vec![],
         }
     }
 
