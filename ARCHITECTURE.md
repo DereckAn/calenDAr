@@ -309,6 +309,8 @@ erDiagram
 
 **TV refresh.** Kiosk loads `/tv` → every 30 s, and whenever a BOARDING / NEXT countdown reaches zero, the page fetches `/tv/panels`: one HTML fragment with every data panel (board rows, day strip blocks, all-day chips, doing now, routine, study card, projects), each with an `id`. Each element replaces the one with the same `id`; no page reload. If a request fails, the old panels stay and a "stale since hh:mm" badge appears until the next success. At 03:30 the page reloads fully to clear memory, but only after `/api/health` answers, so a down server never leaves the TV on an error page.
 
+**Night** (#32). The page itself dims from `TV_DIM_FROM` to `TV_DIM_TO` and goes black from `TV_OFF` to `TV_ON`, by the laptop's clock, so it also works with the server down. The black page is the backup for when the ESP32 can't turn the TV off: the backlight may stay on. A key or a tap shows it for 5 minutes. All day, everything moves by up to 4 px every 5 minutes against image retention.
+
 **Now / Next.** The server picks, among today's timed items: *now* = the running one that ends soonest (running = from start up to, not including, end); *next* = the earliest one starting later (`now_next` in `src/tv.rs`, tested with a fake clock). The page counts down to those timestamps every second, with a progress bar for *now*, and shows free time until the next item. When a countdown hits zero the page refreshes its panels (see TV refresh) so the server picks again. Today the items are calendar events; scheduled tasks and routine blocks join them in M2. Routine blocks have their own box (`routine_today` in `src/tv.rs`): the running block that ends soonest, else the next one today.
 
 **Calendar sync.** At startup and every 5 min: fetch each `CALENDAR_ICS_URLS` entry → expand recurring events (RRULE, EXDATE, moved/cancelled occurrences via RECURRENCE-ID) for yesterday through tomorrow → replace that feed's rows in `EVENT` in one transaction. A failed fetch keeps the old rows. Unknown time zones (e.g. Outlook's Windows names) and floating times are read as the laptop's local time. Feed URLs are secrets: never logged. The TV page draws today's rows; it picks up new ones when it refreshes (#20).
@@ -355,7 +357,8 @@ All settings come from environment variables: `/etc/calendar.env` on the laptop 
 | `STUDY_ROTATE_MIN` / `STUDY_REVEAL_SEC` / `STUDY_NEW_PER_DAY` | `10` / `20` / `10` | study card on the TV: minutes per card, seconds until the answer (must be shorter), new cards a day |
 | `TV_IR_URL` | `http://calendar-ir.local` | TV power task |
 | `TV_IR_TOKEN` | — | TV power task (shared with the ESP32) |
-| `TV_ON` / `TV_OFF` | `06:30` / `23:00` | TV power task |
+| `TV_ON` / `TV_OFF` | `06:30` / `23:00` | TV power task; the TV page is black outside these hours (#32). Same time twice = never black |
+| `TV_DIM_FROM` / `TV_DIM_TO` | `21:00` / `07:00` | TV page at half brightness (#32). Same time twice = never |
 | `TV_INPUT` | `2` | HDMI input the laptop is on |
 
 The ESP32's Wi-Fi credentials and token live in a config file in `firmware/` that isn't committed. Secrets never go in the repo or in any `/tv` response.

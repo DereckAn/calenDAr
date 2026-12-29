@@ -3,7 +3,7 @@
 {% block title %}calenDAr · TV{% endblock %}
 {% block body_class %}board tv{% endblock %}
 {% block content %}
-<main class="tv-grid">
+<main class="tv-grid" id="tv" data-dim="{{ night.dim_from }} {{ night.dim_to }}" data-dark="{{ night.off }} {{ night.on }}">
   <div class="stale" id="stale" hidden></div>
 
   <header class="tv-head">
@@ -65,8 +65,34 @@
       return (h ? h + ":" + pad(m) : pad(m)) + ":" + pad(s % 60);
     };
 
+    // Night (#32): dim in the evening, black while the TV should be off. The
+    // page decides, so it works with the server down. A key or a tap on the
+    // black screen brings it back for 5 minutes.
+    let awakeUntil = 0;
+    function night(now) {
+      const minute = now.getHours() * 60 + now.getMinutes();
+      const within = (span) => {
+        const [from, to] = span.split(" ").map(Number);
+        return from <= to ? minute >= from && minute < to : minute >= from || minute < to;
+      };
+      const { dim, dark } = $("tv").dataset;
+      document.body.classList.toggle("dim", within(dim));
+      document.body.classList.toggle("dark", within(dark) && now.getTime() >= awakeUntil);
+      // Move everything by up to 4 px every 5 minutes, so no edge stays on
+      // the same pixels all day.
+      const step = Math.floor(now.getTime() / 300000);
+      $("tv").style.transform = `translate(${(step % 3) * 4 - 4}px, ${(Math.floor(step / 3) % 3) * 4 - 4}px)`;
+    }
+    for (const event of ["keydown", "pointerdown"]) {
+      addEventListener(event, () => {
+        awakeUntil = Date.now() + 5 * 60 * 1000;
+        tick();
+      });
+    }
+
     function tick() {
       const now = new Date();
+      night(now);
       const digits = pad(now.getHours()) + pad(now.getMinutes());
       flaps.forEach((el, i) => {
         if (el.textContent !== digits[i]) el.textContent = digits[i];

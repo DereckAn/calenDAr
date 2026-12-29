@@ -49,6 +49,29 @@ impl DayRange {
     }
 }
 
+/// When the TV page is dim and when it's black (#32), in minutes after
+/// midnight. Either may cross midnight; the same time twice means never.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Night {
+    pub dim_from: u32,
+    pub dim_to: u32,
+    pub on: u32,
+    pub off: u32,
+}
+
+impl Night {
+    /// From `TV_DIM_FROM`, `TV_DIM_TO`, `TV_ON` and `TV_OFF`.
+    pub fn parse(dim_from: &str, dim_to: &str, on: &str, off: &str) -> Result<Self, String> {
+        let time = |name: &str, v: &str| parse_hhmm(v).map_err(|e| format!("{name}: {e}"));
+        Ok(Self {
+            dim_from: time("TV_DIM_FROM", dim_from)?,
+            dim_to: time("TV_DIM_TO", dim_to)?,
+            on: time("TV_ON", on)?,
+            off: time("TV_OFF", off)?,
+        })
+    }
+}
+
 /// "06:00" or "6:00" -> minutes after midnight. "24:00" is allowed as an end.
 fn parse_hhmm(s: &str) -> Result<u32, String> {
     let bad = || format!("expected a time like 06:00, got {s:?}");
@@ -407,6 +430,7 @@ impl ProjectBar {
 #[template(path = "tv.html")]
 pub struct TvPage {
     pub day: DayRange,
+    pub night: Night,
     pub hours: Vec<HourMark>,
     pub p: Panels,
 }
@@ -510,9 +534,10 @@ impl Panels {
 }
 
 impl TvPage {
-    pub fn new(day: DayRange, p: Panels) -> Self {
+    pub fn new(day: DayRange, night: Night, p: Panels) -> Self {
         Self {
             day,
+            night,
             hours: day.hour_marks(),
             p,
         }
@@ -531,6 +556,14 @@ mod tests {
         for bad in ["", "6", "06:0", "25:00", "24:30", "12:60", "+6:00", "ab:cd"] {
             assert!(parse_hhmm(bad).is_err(), "{bad:?} should fail");
         }
+    }
+
+    #[test]
+    fn night_may_cross_midnight() {
+        let n = Night::parse("21:00", "07:00", "06:30", "23:00").unwrap();
+        assert_eq!((n.dim_from, n.dim_to, n.on, n.off), (1260, 420, 390, 1380));
+        let e = Night::parse("21:00", "07:00", "6.30", "23:00").unwrap_err();
+        assert!(e.starts_with("TV_ON: "), "{e}");
     }
 
     #[test]

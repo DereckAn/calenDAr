@@ -545,6 +545,11 @@ fieldset.edit.draft textarea { field-sizing: content; }
     "strip strip";
 }
 
+/* Night (#32): half as bright in the evening, black when the TV should be off. */
+.tv.dim, .tv.dark { background: #000; }
+.tv.dim .tv-grid { opacity: 0.5; }
+.tv.dark .tv-grid { visibility: hidden; }
+
 /* Header: date, title and all-day events; split-flap clock on the right. */
 .tv-head { grid-area: head; min-width: 0; }
 .tv-kicker {

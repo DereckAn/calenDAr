@@ -32,12 +32,14 @@ use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use tv::{DayRange, Panels, Today, TvPage, TvPanels};
+use tv::{DayRange, Night, Panels, Today, TvPage, TvPanels};
 
 #[derive(Clone)]
 struct AppState {
     pool: SqlitePool,
     day: DayRange,
+    /// When the TV page is dim or black.
+    night: Night,
     /// None when ADMIN_PIN is empty: admin pages are off.
     admin: Option<Arc<auth::Admin>>,
     /// None without an AI key: no AI planning, and reviews show
@@ -64,6 +66,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let addr = env_or("LISTEN_ADDR", "0.0.0.0:8080");
     let day = DayRange::parse(&env_or("DAY_START", "06:00"), &env_or("DAY_END", "23:00"))?;
+    let night = Night::parse(
+        &env_or("TV_DIM_FROM", "21:00"),
+        &env_or("TV_DIM_TO", "07:00"),
+        &env_or("TV_ON", "06:30"),
+        &env_or("TV_OFF", "23:00"),
+    )?;
     let pool = connect(&env_or("DATABASE_URL", "sqlite://data/calendar.db")).await?;
     let admin = match env_or("ADMIN_PIN", "").as_str() {
         "" => {
@@ -110,6 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         pool,
         day,
+        night,
         admin,
         ai,
         review_at,
@@ -236,7 +245,7 @@ async fn tv_study(State(s): State<AppState>) -> Response {
 
 async fn tv_page(State(s): State<AppState>) -> Response {
     match tv_data(&s).await {
-        Ok(p) => page(TvPage::new(s.day, p)).await,
+        Ok(p) => page(TvPage::new(s.day, s.night, p)).await,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -273,6 +282,7 @@ mod tests {
         AppState {
             pool: connect("sqlite::memory:").await.unwrap(),
             day: DayRange::parse("06:00", "23:00").unwrap(),
+            night: Night::parse("21:00", "07:00", "06:30", "23:00").unwrap(),
             admin: admin.then(|| Arc::new(auth::Admin::new("2468", SECRET).unwrap())),
             ai: None,
             // Always evening, so a stored review shows on the TV.
@@ -308,6 +318,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(tv.contains("/static/app.css"));
         assert!(tv.contains(r#"data-start="360" data-end="1380""#));
+        assert!(tv.contains(r#"data-dim="1260 420" data-dark="1380 390""#));
         assert!(
             tv.contains(">06<") && tv.contains(">23<"),
             "strip hour labels"
